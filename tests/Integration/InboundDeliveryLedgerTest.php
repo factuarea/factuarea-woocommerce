@@ -44,13 +44,15 @@ final class InboundDeliveryLedgerTest extends TestCase {
 	/**
 	 * A key shaped like the one the STATUS notice of an order carries.
 	 *
-	 * The shapes below are copied from the frozen inbound contract
-	 * (`store-order-status-receiver-contract.md`, section 4.3) because they are
+	 * The two shapes below are the ones the platform's sender derives: the
+	 * status key is `status-` followed by 57 hexadecimal characters of a digest
+	 * (64 characters in all, the ceiling of the platform's column), and the
+	 * refund key is `refund:` followed by the identifier of the return. They are
 	 * what this table will really hold. Nothing in the ledger validates them -
-	 * the contract forbids that on purpose - so they are here to be realistic,
-	 * never to be parsed.
+	 * the contract forbids that on purpose (`store-order-status-receiver-contract.md`,
+	 * section 4.3) - so they are here to be realistic, never to be parsed.
 	 */
-	private const STATUS_KEY = 'wc-1042-shipped-20260919T100000Z';
+	private const STATUS_KEY = 'status-e6880ea989a83c905864655371a8c51b4e896785abe5028fea3419c99';
 
 	/**
 	 * A key shaped like the one the REFUND notice of the SAME order carries.
@@ -58,7 +60,7 @@ final class InboundDeliveryLedgerTest extends TestCase {
 	 * Same order, different delivery: the ledger is a ledger of DELIVERIES, and
 	 * these two must not collide with each other.
 	 */
-	private const REFUND_KEY = 'wc-refund-019e0000-0000-7000-8000-000000000042';
+	private const REFUND_KEY = 'refund:019e0000-0000-7000-8000-000000000042';
 
 	/**
 	 * A key shaped like the one a CATALOGUE PUSH batch carries. It belongs to

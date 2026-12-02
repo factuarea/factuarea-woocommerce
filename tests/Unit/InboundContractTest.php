@@ -59,7 +59,7 @@ final class InboundContractTest extends TestCase {
 			'order_id'        => '1042',
 			'status'          => 'shipped',
 			'occurred_at'     => '2026-09-19T10:00:00+00:00',
-			'idempotency_key' => 'wc-1042-shipped-20260919T100000Z',
+			'idempotency_key' => 'status-e6880ea989a83c905864655371a8c51b4e896785abe5028fea3419c99',
 			'tracking'        => array(
 				'number'   => 'TRK-0001',
 				'carrier'  => 'Test Carrier',
@@ -81,7 +81,7 @@ final class InboundContractTest extends TestCase {
 			'currency'                     => 'EUR',
 			'scope'                        => 'partial',
 			'corrective_invoice_reference' => 'R-2026-0007',
-			'idempotency_key'              => 'wc-refund-019e0000-0000-7000-8000-000000000042',
+			'idempotency_key'              => 'refund:019e0000-0000-7000-8000-000000000042',
 		);
 	}
 
@@ -117,7 +117,7 @@ final class InboundContractTest extends TestCase {
 		$this->assertSame( '1042', $notice->order_id );
 		$this->assertSame( 'shipped', $notice->status );
 		$this->assertSame( '2026-09-19T10:00:00+00:00', $notice->occurred_at );
-		$this->assertSame( 'wc-1042-shipped-20260919T100000Z', $notice->idempotency_key );
+		$this->assertSame( 'status-e6880ea989a83c905864655371a8c51b4e896785abe5028fea3419c99', $notice->idempotency_key );
 		$this->assertSame( 'TRK-0001', $notice->tracking_number );
 		$this->assertSame( 'Test Carrier', $notice->tracking_carrier );
 		$this->assertSame( 'https://tracking.example.test/TRK-0001', $notice->tracking_url );
@@ -314,7 +314,7 @@ final class InboundContractTest extends TestCase {
 		$this->assertSame( 'EUR', $notice->currency );
 		$this->assertSame( 'partial', $notice->scope );
 		$this->assertSame( 'R-2026-0007', $notice->corrective_invoice_reference );
-		$this->assertSame( 'wc-refund-019e0000-0000-7000-8000-000000000042', $notice->idempotency_key );
+		$this->assertSame( 'refund:019e0000-0000-7000-8000-000000000042', $notice->idempotency_key );
 		$this->assertFalse( $notice->is_total() );
 	}
 

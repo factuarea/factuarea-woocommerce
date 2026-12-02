@@ -2,5 +2,5 @@
     "order_id": "1042",
     "status": "returned",
     "occurred_at": "2026-09-24T16:45:00+00:00",
-    "idempotency_key": "wc-1042-returned-20260924T164500Z"
+    "idempotency_key": "status-0ab7f81857fe53971783351296530f0e98652b1be5278f32c82dd0554"
 }

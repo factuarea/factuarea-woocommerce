@@ -2,5 +2,5 @@
     "order_id": "1042",
     "status": "prepared",
     "occurred_at": "2026-09-19T09:00:00+00:00",
-    "idempotency_key": "wc-1042-prepared-20260919T090000Z"
+    "idempotency_key": "status-6b8da873bf8aee39407860aaea64975cac8f0b104c3ace669eee178e3"
 }

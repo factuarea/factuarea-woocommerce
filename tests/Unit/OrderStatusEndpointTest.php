@@ -845,7 +845,7 @@ final class OrderStatusEndpointTest extends TestCase {
 		self::assertSame( InboundResponseStatus::ACCEPTED, $status_answer->get_status() );
 		self::assertSame( InboundResponseStatus::ACCEPTED, $refund_answer->get_status() );
 		self::assertSame(
-			'wc-refund-019e0000-0000-7000-8000-000000000042',
+			'refund:019e0000-0000-7000-8000-000000000042',
 			$refund_mark,
 			'The refund the receiver created has to carry the anti-loop mark, or the refund captor delivers it straight back.'
 		);

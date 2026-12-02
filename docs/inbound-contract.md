@@ -170,6 +170,7 @@ ties the two sides together: an accepted delivery is answered `204` with no body
 and no remote reference of any kind.
 
 * The platform's keys are at most 64 characters. **This receiver does not validate their form**, and that is a rule rather than an omission: a key of another shape simply matches no delivery already applied and follows the normal path, while a receiver that demanded, say, sixty-four hexadecimal characters would start refusing legitimate deliveries the day the sender changed its derivation - in every installation already published, with no fix short of an update each merchant has to accept.
+* For the record, and not as something to rely on: today a status key is `status-` followed by the first 57 hexadecimal characters of a digest of the order, the state and the instant of the transition (64 characters in all), and a refund key is `refund:` followed by the identifier of the return, or a 64-character digest of that text when it would not fit. The examples of sections 5 and 6 carry keys of exactly those shapes. The two never collide with each other, and neither is parsed here.
 * What **is** checked is the length against the column that stores it, 191 characters. A key longer than that is answered `422` before anything is claimed, because a ledger that cannot store a key whole cannot keep two deliveries apart.
 * The claim is atomic and happens **before** any effect: an `INSERT` into this plugin's own table that either goes in or collides with a unique index. There is no window between checking and acting, which is exactly the window two simultaneous deliveries of the same key walk through.
 * A key already claimed is answered `409`, and nothing is written a second time.
@@ -211,7 +212,7 @@ POST <site>/wp-json/factuarea/v1/order-status
   "order_id": "1042",
   "status": "shipped",
   "occurred_at": "2026-09-19T10:00:00+00:00",
-  "idempotency_key": "wc-1042-shipped-20260919T100000Z",
+  "idempotency_key": "status-e6880ea989a83c905864655371a8c51b4e896785abe5028fea3419c99",
   "tracking": {
     "number": "TRK-0001",
     "carrier": "Carrier name",
@@ -296,7 +297,7 @@ POST <site>/wp-json/factuarea/v1/order-refund
   "currency": "EUR",
   "scope": "partial",
   "corrective_invoice_reference": "R-2026-0007",
-  "idempotency_key": "wc-refund-019e0000-0000-7000-8000-000000000042"
+  "idempotency_key": "refund:019e0000-0000-7000-8000-000000000042"
 }
 ```
 
