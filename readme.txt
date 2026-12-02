@@ -4,7 +4,7 @@ Tags: woocommerce, invoicing, invoices, spain, verifactu
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.2.0
+Stable tag: 0.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 WC requires at least: 8.9
@@ -251,14 +251,7 @@ what you pay for.
 
 == Changelog ==
 
-= 0.2.0 =
-* **Breaking: the settings screen has a new required field, Company identifier.**
-Every Factuarea address this plugin calls now carries the company in its path, so
-the plugin cannot reach the service until the field holds the UUID of your company
-(Factuarea shows it in Settings, Companies; it is the company UUID, never a tax ID).
-Until you fill it in, the connection test reports the configuration as incomplete
-and invoice PDF links are not offered on the order screen. Nothing else changes:
-deliveries already queued stay queued and are sent once the field is saved.
+= 0.3.0 =
 * Receives what Factuarea publishes back, on three addresses of the plugin's own
 under `/wp-json/factuarea/v1/`: the fulfilment status of an order and its tracking
 details, a refund already issued with the corrective invoice that backs it, and the
@@ -286,6 +279,15 @@ seven native headers are untouched and the signature is unchanged.
 * Uninstalling removes the new settings and drops the incoming deduplication table.
 The outbox table, the tax IDs and the fulfilment data on orders stay.
 
+= 0.2.0 =
+* **Breaking: the settings screen has a new required field, Company identifier.**
+Every Factuarea address this plugin calls now carries the company in its path, so
+the plugin cannot reach the service until the field holds the UUID of your company
+(Factuarea shows it in Settings, Companies; it is the company UUID, never a tax ID).
+Until you fill it in, the connection test reports the configuration as incomplete
+and invoice PDF links are not offered on the order screen. Nothing else changes:
+deliveries already queued stay queued and are sent once the field is saved.
+
 = 0.1.0 =
 * First release. Tax ID field in the block and classic checkouts, order and refund
 delivery with a signing secret of the shop's own, outbox with idempotency and
@@ -294,6 +296,12 @@ with a connection test, stalled-outbox notice, and High-Performance Order Storag
 compatibility declared.
 
 == Upgrade Notice ==
+
+= 0.3.0 =
+Adds receivers for the order status, tracking, refunds and catalogue that Factuarea
+publishes back. Both switches arrive off, so nothing changes until you turn one on
+under WooCommerce > Factuarea, Receivers, where the address Factuarea posts to is
+printed.
 
 = 0.2.0 =
 Open WooCommerce > Settings > Factuarea and fill in the new Company identifier

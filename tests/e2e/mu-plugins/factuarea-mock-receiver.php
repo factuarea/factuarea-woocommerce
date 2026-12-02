@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Factuarea E2E mock receiver
  * Description: Stands in for Factuarea inside the containerised WordPress - for the ingestion route it offers the shop, so the scenarios can look at what the plugin actually sent and can dictate what comes back, and for the SENDER that publishes signed inbound notices at the shop, so the two receivers can be exercised without leaving the environment. Never published: it lives under tests/ and .distignore excludes the whole directory.
- * Version: 0.2.0
+ * Version: 0.3.0
  * License: GPL-2.0-or-later
  *
  * WHY THE RECEIVER IS INSIDE THE SITE
