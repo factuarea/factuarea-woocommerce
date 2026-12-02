@@ -1,0 +1,12 @@
+{
+    "order_id": "1042",
+    "status": "shipped",
+    "occurred_at": "2026-09-19T10:00:00+00:00",
+    "idempotency_key": "status-e6880ea989a83c905864655371a8c51b4e896785abe5028fea3419c99",
+    "tracking": {
+        "number": "TRK-0001",
+        "carrier": "Test Carrier",
+        "url": "https://tracking.example.test/TRK-0001",
+        "packages": 2
+    }
+}

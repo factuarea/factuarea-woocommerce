@@ -1,0 +1,6 @@
+{
+    "order_id": "1042",
+    "status": "shipped",
+    "occurred_at": "2026-09-19T10:30:00+00:00",
+    "idempotency_key": "status-af0da7a7b0b01b1577c6bf0986e0a805ee0a82d6be5bcebab0112c28d"
+}
