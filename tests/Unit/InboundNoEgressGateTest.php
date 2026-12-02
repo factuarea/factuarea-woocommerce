@@ -51,7 +51,7 @@ use RecursiveIteratorIterator;
  * nothing else. It cannot see, and never will:
  *
  *   - The INVENTORY OF OUTBOUND CALL SITES of the platform. It lives in the
- *     monorepo, at `backend/tests/Unit/Shared/Audit/EgressCallSiteCoverageTest.php`,
+ *     monorepo, at `backend/tests/Integration/Audit/Shared/Audit/EgressCallSiteCoverageTest.php`,
  *     which derives its universe from `backend/app/**` instead of holding a
  *     hand-written list, keys every point as `path:line`, and forces a written
  *     decision per point - a fixed provider endpoint that the egress policy has
@@ -59,7 +59,7 @@ use RecursiveIteratorIterator;
  *     close it. The second path, the one the framework's request prevention
  *     cannot see because it is raw cURL, is enumerated apart in
  *     `backend/tests/Shared/Connectors/CurlEgressInventory.php` and derived by
- *     `backend/tests/Unit/Shared/Connectors/RawCurlEgressInTestsCoverageTest.php`.
+ *     `backend/tests/Integration/Audit/Shared/Connectors/RawCurlEgressInTestsCoverageTest.php`.
  *
  *   - The PER-COMPANY EGRESS ALLOWLIST. Whether the platform may reach the host
  *     of a given store at all is decided there, by
@@ -76,11 +76,12 @@ use RecursiveIteratorIterator;
  *
  *   - That the SENDER of these deliveries keeps its own discipline: that the
  *     outbound store adapters do not open a second door of their own, covered
- *     by `backend/tests/Unit/Integration/Architecture/StoreOutboundAdapterEgressDisciplineTest.php`,
- *     `backend/tests/Unit/Integration/Architecture/StoreFeedbackAdapterEgressDisciplineTest.php`
- *     and `backend/tests/Unit/Integration/Application/Store/StoreConnectionHasNoOwnEgressCheckTest.php`.
+ *     by `backend/tests/Integration/Audit/Integration/Architecture/StoreOutboundAdapterEgressDisciplineTest.php`,
+ *     `backend/tests/Integration/Audit/Integration/Architecture/StoreFeedbackAdapterEgressDisciplineTest.php`
+ *     and `backend/tests/Integration/Audit/Integration/Application/Store/StoreConnectionHasNoOwnEgressCheckTest.php`.
  *
- * Those paths were measured in the monorepo on 2026-09-18. They are written
+ * Those paths were measured in the monorepo on 2026-09-18 and re-read on
+ * 2026-12-02, when five of them had moved into its audit suite. They are written
  * here as a pointer and not as an assertion: this suite runs on a checkout of
  * the plugin alone, where none of them exists, so asserting on them would make
  * this file red on every machine that is not a developer's.
