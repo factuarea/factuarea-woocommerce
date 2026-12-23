@@ -823,6 +823,39 @@ final class OutboxDispatcherTest extends TestCase {
 	// ---------------------------------------------------------------------
 
 	/**
+	 * A shop that stored a plain http address before https was required keeps
+	 * delivering: the same host and path, over https.
+	 *
+	 * @return void
+	 */
+	public function test_a_stored_plain_http_address_is_delivered_to_over_https(): void {
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'production' );
+
+		$this->options[ Constants::OPTION_BASE_URL ] = 'http://app.factuarea.example/';
+		$this->answers                               = array( $this->answer( 200 ) );
+
+		$this->dispatcher()->drain( 10 );
+
+		$this->assertSame( self::INGESTION_URL, $this->requests[0]['url'] );
+	}
+
+	/**
+	 * A local test shop delivers to its plain http receiver.
+	 *
+	 * @return void
+	 */
+	public function test_a_local_test_shop_delivers_over_plain_http(): void {
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'local' );
+
+		$this->options[ Constants::OPTION_BASE_URL ] = 'http://wordpress';
+		$this->answers                               = array( $this->answer( 200 ) );
+
+		$this->dispatcher()->drain( 10 );
+
+		$this->assertSame( 'http://wordpress' . Constants::INGESTION_PATH, $this->requests[0]['url'] );
+	}
+
+	/**
 	 * The seven native headers, the fixed topic, and the address the measured
 	 * ingestion path produces once joined to a base address a merchant pasted
 	 * with a trailing slash.

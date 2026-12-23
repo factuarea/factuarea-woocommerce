@@ -421,9 +421,10 @@ final class Constants {
 	 *
 	 * REFERENCED from `MyAccount\InvoiceCorrelationEndpoint::SIGNATURE_HEADER`
 	 * rather than written again. It is the same header name, because it is the
-	 * same plugin receiving on its own routes, and the scheme is the same too -
-	 * base64 of the HMAC-SHA256 digest of the RAW body, keyed with the store
-	 * signing secret.
+	 * same plugin receiving on its own routes, and it carries the BODY-ONLY
+	 * scheme: base64 of the HMAC-SHA256 digest of the RAW body, keyed with the
+	 * store signing secret. The timed scheme below is preferred over it, and the
+	 * routes that never had a sender do not read this header at all.
 	 *
 	 * DO NOT CONFUSE IT WITH THE OUTGOING ONE. Deliveries this plugin SENDS sign
 	 * themselves into `HEADER_SIGNATURE` (`X-WC-Webhook-Signature`), because they
@@ -435,6 +436,45 @@ final class Constants {
 	 * reject every delivery of this lane.
 	 */
 	public const INBOUND_SIGNATURE_HEADER = InvoiceCorrelationEndpoint::SIGNATURE_HEADER;
+
+	/**
+	 * Header of the TIMED signature of an incoming delivery: base64 of the
+	 * HMAC-SHA256 digest of the version, the instant, the route, the store
+	 * identifier and the raw body, joined with line feeds. It travels NEXT TO
+	 * the body-only header above, never in its place, so a shop that has not
+	 * updated keeps reading the delivery. See `Inbound\InboundDeliveryAuthenticator`.
+	 */
+	public const INBOUND_TIMED_SIGNATURE_HEADER = 'X-Factuarea-Signature-V2';
+
+	/**
+	 * Header carrying the instant of a timed delivery, in Unix seconds.
+	 */
+	public const INBOUND_TIMESTAMP_HEADER = 'X-Factuarea-Timestamp';
+
+	/**
+	 * Header carrying the store a timed delivery is addressed to. The same name
+	 * this plugin sends its own identifier under, defined with it below.
+	 */
+	public const INBOUND_STORE_HEADER = self::HEADER_STORE_ID;
+
+	/**
+	 * First line of the signed material of the timed scheme.
+	 */
+	public const INBOUND_SIGNATURE_VERSION = 'v2';
+
+	/**
+	 * How far the instant of a timed delivery may be from the clock of the shop,
+	 * in either direction. Fifteen minutes: shared hosting clocks drift, and the
+	 * ledger already discards a replay of an applied delivery.
+	 */
+	public const INBOUND_SIGNATURE_TOLERANCE_SECONDS = 900;
+
+	/**
+	 * How long a body-only delivery is still accepted after the first timed one.
+	 * Two days, which covers a deployment of the platform and a release withdrawn
+	 * right after it.
+	 */
+	public const INBOUND_BODY_ONLY_GRACE_SECONDS = 172800;
 
 	/**
 	 * Delivery header carrying the address of the store the event came from.
@@ -738,6 +778,12 @@ final class Constants {
 	public const OPTION_INBOUND_SCHEMA_VERSION = 'factuarea_wc_inbound_schema_version';
 
 	/**
+	 * Option remembering that the platform signs the timed way: the fingerprint
+	 * of the secret it was seen with and the instant of that first delivery.
+	 */
+	public const OPTION_INBOUND_SIGNATURE_SEEN = 'factuarea_wc_inbound_signature_seen';
+
+	/**
 	 * Every option this plugin writes. The uninstall routine deletes exactly
 	 * this list and nothing else, enumerated one by one rather than matched by
 	 * prefix: a prefix match would happily delete an option a future version of
@@ -758,6 +804,7 @@ final class Constants {
 		self::OPTION_ORDER_STATUS_RECEIVER_ENABLED,
 		self::OPTION_CATALOG_PUSH_RECEIVER_ENABLED,
 		self::OPTION_INBOUND_SCHEMA_VERSION,
+		self::OPTION_INBOUND_SIGNATURE_SEEN,
 	);
 
 	/**

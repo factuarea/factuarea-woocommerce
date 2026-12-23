@@ -365,6 +365,44 @@ final class OrderStatusEndpointTest extends TestCase {
 	}
 
 	/**
+	 * The timed signature covers the route of this receiver.
+	 *
+	 * @return void
+	 */
+	public function test_a_timed_delivery_for_this_route_is_applied(): void {
+		$body              = $this->body( 'shipped-with-tracking.json' );
+		$this->order_found = $this->order();
+
+		$ledger = $this->createMock( InboundDeliveryLedger::class );
+		$ledger->expects( self::once() )->method( 'claim' )->willReturn( true );
+
+		$response = ( new OrderStatusEndpoint( null, $ledger ) )->handle(
+			$this->timed_request( $body, '/factuarea/v1/order-status', time() )
+		);
+
+		self::assertSame( InboundResponseStatus::ACCEPTED, $response->get_status() );
+		self::assertSame( 1, $this->order_saves );
+	}
+
+	/**
+	 * An authentic delivery out of time is answered so that the sender comes
+	 * back, and it claims nothing: the retry has to be applied.
+	 *
+	 * @return void
+	 */
+	public function test_a_timed_delivery_out_of_time_is_asked_for_again_and_claims_nothing(): void {
+		$body = $this->body( 'shipped-with-tracking.json' );
+
+		$response = ( new OrderStatusEndpoint( null, $this->ledger_that_is_never_touched() ) )->handle(
+			$this->timed_request( $body, '/factuarea/v1/order-status', time() - 3600 )
+		);
+
+		self::assertSame( InboundResponseStatus::OUT_OF_TIME, $response->get_status() );
+		self::assertStringContainsString( 'clock', (string) json_encode( $response->get_data() ) );
+		self::assertSame( 0, $this->order_saves );
+	}
+
+	/**
 	 * The same delivery twice: the second answers redelivery discarded, nothing
 	 * is written a second time and no claim is released.
 	 *
@@ -864,6 +902,34 @@ final class OrderStatusEndpointTest extends TestCase {
 	}
 
 	/**
+	 * A delivery of a platform that signs the timed way.
+	 *
+	 * @param string $raw_body Bytes of the body.
+	 * @param string $route    REST route the signature covers.
+	 * @param int    $instant  Instant the signature covers.
+	 * @return MockInterface
+	 */
+	private function timed_request( string $raw_body, string $route, int $instant ): MockInterface {
+		Functions\when( 'update_option' )->justReturn( true );
+
+		$headers = array(
+			Constants::INBOUND_TIMED_SIGNATURE_HEADER => base64_encode( hash_hmac( 'sha256', "v2\n{$instant}\n{$route}\nstore-of-this-shop\n{$raw_body}", self::SECRET, true ) ),
+			Constants::INBOUND_TIMESTAMP_HEADER       => (string) $instant,
+			Constants::INBOUND_STORE_HEADER           => 'store-of-this-shop',
+		);
+
+		$request = Mockery::mock( 'WP_REST_Request' );
+		$request->shouldReceive( 'get_body' )->andReturn( $raw_body );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			static function ( string $name ) use ( $headers ): ?string {
+				return $headers[ $name ] ?? null;
+			}
+		);
+
+		return $request;
+	}
+
+	/**
 	 * A request double that answers the two getters the receiver reads.
 	 *
 	 * @param string      $raw_body  Bytes of the body.
@@ -874,7 +940,11 @@ final class OrderStatusEndpointTest extends TestCase {
 		$request = Mockery::mock( 'WP_REST_Request' );
 
 		$request->shouldReceive( 'get_body' )->andReturn( $raw_body );
-		$request->shouldReceive( 'get_header' )->with( Constants::INBOUND_SIGNATURE_HEADER )->andReturn( $signature );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			static function ( string $name ) use ( $signature ): ?string {
+				return Constants::INBOUND_SIGNATURE_HEADER === $name ? $signature : null;
+			}
+		);
 
 		return $request;
 	}

@@ -102,6 +102,8 @@ use WP_REST_Response;
  *   404  unknown order     -> PERMANENT.  Body.
  *   422  malformed         -> PERMANENT.  Body.
  *   409  redelivery discarded -> PUBLISHED. Body. Nothing was written twice.
+ *   503  out of time       -> RETRYABLE. Body. The signature holds and its instant
+ *                                         is too far from the clock of the shop.
  *   5xx  an exception escaped -> RETRYABLE. WordPress renders it.
  *
  * The numbers are not typed here: they are read from
@@ -227,8 +229,12 @@ final class OrderStatusEndpoint {
 	public function handle( WP_REST_Request $request ): WP_REST_Response {
 		$raw_body = (string) $request->get_body();
 
-		if ( ! $this->signature_holds( $raw_body, (string) $request->get_header( Constants::INBOUND_SIGNATURE_HEADER ) ) ) {
-			return $this->bare( InboundResponseStatus::UNAUTHORISED );
+		$refusal = $this->authentication_refusal( $request );
+
+		if ( null !== $refusal ) {
+			return InboundResponseStatus::carries_body( $refusal )
+				? $this->explained( $refusal, InboundDeliveryAuthenticator::OUT_OF_TIME_MESSAGE )
+				: $this->bare( $refusal );
 		}
 
 		if ( ! SettingsPage::receiver_enabled( Constants::OPTION_ORDER_STATUS_RECEIVER_ENABLED ) ) {
@@ -316,21 +322,23 @@ final class OrderStatusEndpoint {
 	}
 
 	/**
-	 * Whether the presented signature is the one this shop's secret produces
-	 * over these exact bytes.
+	 * The status this delivery is refused with, or null when it authenticates.
 	 *
-	 * The material is the body as it ARRIVED. Verifying against a re-encoding of
-	 * the decoded document would compare a signature over one byte sequence with
-	 * a digest over a different one - key order, spacing, escaping and number
-	 * notation all survive the round trip only by luck - and every legitimate
-	 * caller would be rejected with an unexplained 401.
+	 * The two notices of this lane had a sender before the timed signature, so a
+	 * body-only one is still accepted here as `InboundDeliveryAuthenticator`
+	 * describes.
 	 *
-	 * @param string $raw_body  Bytes exactly as they arrived.
-	 * @param string $presented Value of the signature header, empty when absent.
-	 * @return bool True only when the signature corresponds.
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return int|null
 	 */
-	private function signature_holds( string $raw_body, string $presented ): bool {
-		return $this->verifier()->verify( $raw_body, $presented, $this->signing_secret() );
+	private function authentication_refusal( WP_REST_Request $request ): ?int {
+		return ( new InboundDeliveryAuthenticator( $this->verifier() ) )->refusal(
+			$request,
+			'/' . Constants::INBOUND_REST_NAMESPACE . Constants::INBOUND_ORDER_STATUS_ROUTE,
+			$this->signing_secret(),
+			time(),
+			true
+		);
 	}
 
 	/**

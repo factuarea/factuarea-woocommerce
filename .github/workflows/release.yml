@@ -30,14 +30,21 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write # creating the release and attaching the artefact to it
+  contents: read
 
 jobs:
-  release:
-    name: Release
+  # Development dependencies have no lock file and are resolved when the job runs,
+  # so this job holds a read-only token. It verifies the tag and builds the file;
+  # `release` below attaches it and runs nothing that was downloaded here.
+  build:
+    name: Build
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Check the tag against the plugin header and readme.txt
         # BEFORE ANY WORK AT ALL, and before anything is built, because these
@@ -121,6 +128,25 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Explain a failed build
+        if: failure()
+        run: |
+          echo "::error::Nothing was released and nothing was published to the WordPress plugin directory."
+          echo "::error::If the version check failed, the tag, the Version: header of factuarea-for-woocommerce.php and the Stable tag of readme.txt do not all say the same thing. Fix them on main, delete the tag, and push it again."
+          echo "::error::If composer verify failed, the failing gate is in the log above. A tag is cheap to move; a version in the directory cannot be taken back."
+
+  release:
+    name: Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # creating the release and attaching the artefact to it
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: factuarea-for-woocommerce-${{ needs.build.outputs.version }}
+          path: dist
+
       - name: Attach the artefact to the GitHub release
         # The release is where the person doing the manual directory upload goes
         # to get the file. Creating it here rather than by hand means the zip they
@@ -128,11 +154,13 @@ jobs:
         # the step above.
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }} # there is no checkout in this job
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           notes="$(printf '%s\n' \
             "Artefact: \`factuarea-for-woocommerce.zip\`, built from \`${GITHUB_REF_NAME}\` after \`composer verify\` passed in full." \
             "" \
-            "Publishing to the WordPress plugin directory is a MANUAL step and is not performed by this workflow. Follow docs/publishing.md section 4.3: check out the SVN repository, replace \`trunk/\` with the contents of this artefact, copy it to \`tags/${{ steps.version.outputs.version }}/\`, confirm \`trunk/readme.txt\` says \`Stable tag: ${{ steps.version.outputs.version }}\`, and commit." )"
+            "Publishing to the WordPress plugin directory is a MANUAL step and is not performed by this workflow. Follow docs/publishing.md section 4.3: check out the SVN repository, replace \`trunk/\` with the contents of this artefact, copy it to \`tags/${VERSION}/\`, confirm \`trunk/readme.txt\` says \`Stable tag: ${VERSION}\`, and commit." )"
 
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/factuarea-for-woocommerce.zip --clobber
@@ -144,11 +172,9 @@ jobs:
 
       - name: Say what is still to be done by a person
         run: |
-          echo "::notice::Version ${{ steps.version.outputs.version }} is built and attached to the release. It is NOT in the WordPress plugin directory yet: that upload is manual and is described in docs/publishing.md section 4.3."
+          echo "::notice::Version ${{ needs.build.outputs.version }} is built and attached to the release. It is NOT in the WordPress plugin directory yet: that upload is manual and is described in docs/publishing.md section 4.3."
 
       - name: Explain a failed release
         if: failure()
         run: |
-          echo "::error::This release did not finish, so NOTHING was published to the WordPress plugin directory - that step is manual and had not been reached."
-          echo "::error::If the version check failed, the tag, the Version: header of factuarea-for-woocommerce.php and the Stable tag of readme.txt do not all say the same thing. Fix them on main, delete the tag, and push it again."
-          echo "::error::If composer verify failed, the failing gate is in the log above. A tag is cheap to move; a version in the directory cannot be taken back."
+          echo "::error::The file was built but not attached to the GitHub release. Run this job again; nothing was published to the WordPress plugin directory."

@@ -145,14 +145,15 @@ jobs:
         # from the lock file when there is one, resolve and say so when there is
         # not. Nothing under node_modules is ever published - package.json
         # declares no runtime dependency at all and .distignore excludes the
-        # directory - so this tree exists only to drive a browser.
+        # directory - so this tree exists only to drive a browser. No dependency
+        # install script runs: the browser is installed by the next step.
         run: |
           if [ -f package-lock.json ]; then
             echo "package-lock.json is present: installing exactly what it pins."
-            npm ci
+            npm ci --ignore-scripts
           else
             echo "::notice::No package-lock.json in the repository, so the end-to-end tooling is resolved fresh. None of it is published."
-            npm install --no-audit --no-fund
+            npm install --ignore-scripts --no-audit --no-fund
           fi
 
       - name: Install the browser
@@ -232,10 +233,10 @@ jobs:
         run: |
           if [ -f package-lock.json ]; then
             echo "package-lock.json is present: installing exactly what it pins."
-            npm ci
+            npm ci --ignore-scripts
           else
             echo "::notice::No package-lock.json in the repository, so the end-to-end tooling is resolved fresh. None of it is published."
-            npm install --no-audit --no-fund
+            npm install --ignore-scripts --no-audit --no-fund
           fi
 
       - name: Install the browser

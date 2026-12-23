@@ -587,6 +587,14 @@ const FACTUAREA_MOCK_INBOUND_ROUTES = array(
 const FACTUAREA_MOCK_INBOUND_SIGNATURE_HEADER = 'X-Factuarea-Signature';
 
 /**
+ * Headers of the timed signature. The sender carries it NEXT TO the body-only
+ * one above, so that a shop which has not updated still reads the delivery.
+ */
+const FACTUAREA_MOCK_INBOUND_TIMED_SIGNATURE_HEADER = 'X-Factuarea-Signature-V2';
+const FACTUAREA_MOCK_INBOUND_TIMESTAMP_HEADER       = 'X-Factuarea-Timestamp';
+const FACTUAREA_MOCK_INBOUND_STORE_HEADER           = 'X-Factuarea-Store-Id';
+
+/**
  * Option the shop keeps its signing secret in. ONE secret per shop: the same
  * value signs what the shop sends and verifies what it receives.
  */
@@ -737,6 +745,15 @@ add_action(
 					if ( true !== ( $payload['omit_signature'] ?? false ) ) {
 						try {
 							$headers[ FACTUAREA_MOCK_INBOUND_SIGNATURE_HEADER ] = factuarea_mock_sign( $material );
+
+							// The timed scheme: version, instant, REST route, store and body, one per line.
+							$instant    = (string) time();
+							$store      = (string) get_option( 'factuarea_wc_store_id', '' );
+							$rest_route = substr( FACTUAREA_MOCK_INBOUND_ROUTES[ $route ], strlen( '/wp-json' ) );
+
+							$headers[ FACTUAREA_MOCK_INBOUND_TIMED_SIGNATURE_HEADER ] = factuarea_mock_sign( implode( "\n", array( 'v2', $instant, $rest_route, $store, $material ) ) );
+							$headers[ FACTUAREA_MOCK_INBOUND_TIMESTAMP_HEADER ]       = $instant;
+							$headers[ FACTUAREA_MOCK_INBOUND_STORE_HEADER ]           = $store;
 						} catch ( RuntimeException $unsignable ) {
 							return new WP_Error(
 								'factuarea_mock_unsignable',

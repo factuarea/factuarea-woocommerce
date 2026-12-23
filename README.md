@@ -99,10 +99,10 @@ Go to **WooCommerce > Factuarea**:
 
 | Field | What to put in it |
 | --- | --- |
-| Factuarea address | The base address of your Factuarea installation. |
-| Factuarea API address | The base address of the Factuarea public API (`https://api.factuarea.com` by default). Deliveries go to the Factuarea address above; the connection test and the invoice PDF are read from this one, because the API is served on its own domain. Change it only if Factuarea told you to. |
+| Factuarea address | The base address of your Factuarea installation. It has to use https (http is accepted only for a local test shop). |
+| Factuarea API address | The base address of the Factuarea public API (`https://api.factuarea.com` by default). Deliveries go to the Factuarea address above; the connection test and the invoice PDF are read from this one, because the API is served on its own domain. Change it only if Factuarea told you to. It has to use https (http is accepted only for a local test shop); moving it to another host removes the stored API key. |
 | API key | A Factuarea API key. This plugin uses it only to **read**: the connection test and the invoice PDF. It never signs anything with it. |
-| Store identifier | The store UUID from step 1. |
+| Store identifier | The store UUID from step 1. An incoming notice addressed to another store is refused, so copy it exactly. |
 | Company identifier | The company UUID from step 1 — the company this shop invoices for, not the store. Leave it empty and the connection test, and every invoice download, report an incomplete configuration instead of guessing a company. |
 | Delivery | Leave it off for now. Switch it on in step 5. |
 
@@ -116,9 +116,9 @@ The secret is shown **once**, right then, and never again, not even in part. Cop
 before you leave the page. If you lose it, generate another one and paste the new
 one into Factuarea; the old one stops working the moment the new one is stored.
 
-Paste it into Factuarea, on the **WooCommerce connection** that backs this store.
-The secret belongs to the connection rather than to an individual store, so several
-shops registered under one connection sign with the same value.
+Paste it into Factuarea, on the **WooCommerce connection**, together with the
+address of this shop. Every store has its own secret, so several shops registered
+under one connection each generate theirs.
 
 This is the credential that proves a delivery came from this shop. It signs outgoing
 deliveries and nothing else: it never authenticates a read, and the API key never
@@ -220,7 +220,13 @@ them is a decision that could reasonably have gone the other way:
 * **No article is ever created.** An article is matched by an identity this plugin records for it, or otherwise by its SKU. A reference that two articles share is refused rather than guessed at, and an article this shop does not have is reported back as not found.
 * **A redelivery is discarded, not repeated.** Every delivery carries a deduplication key, claimed in `<prefix>factuarea_inbound` **before** anything is applied, with an insert that either goes in or collides with a unique index - there is no window between checking and acting for two simultaneous deliveries to walk through.
 
-The whole contract - the routes, the signature scheme with its frozen vector, the
+A signature that also covers the instant, the route and the store is checked first:
+a notice is applied only here, only on its own route and only within fifteen minutes
+of being sent, so **keep the clock of the server right**. The order status and refund
+addresses still take the earlier signature, over the body alone, until this shop has
+received the newer one.
+
+The whole contract - the routes, the signature schemes with their vectors, the
 body of each notice, the answer table and what each answer means to the sender, and
 the limits this version declares - is in
 [docs/inbound-contract.md](docs/inbound-contract.md). It is written once, there:
