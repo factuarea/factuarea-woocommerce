@@ -25,7 +25,7 @@ use ReflectionClass;
 /**
  * What this test holds.
  *
- * Six groups, and the fifth is the one that would be tempting to leave out.
+ * Seven groups, and the fifth is the one that would be tempting to leave out.
  *
  *  1. REGISTRATION. The screen, the eight options and the seven fields are
  *     registered, in one group, with the shop manager capability - and every
@@ -70,6 +70,13 @@ use ReflectionClass;
  *     no-paywall promise written as a measurement instead of as a word list:
  *     a receiver gated behind a payment would have to read something to know
  *     whether it was paid for, and this reads the option names it asks for.
+ *
+ *  7. WHERE THE API KEY CAN TRAVEL. The API address has to use https, and a
+ *     save that moves it to another host drops the stored key unless a new one
+ *     arrives with it. It is asserted by submitting the whole form through the
+ *     registered sanitisers in registration order, which is what WordPress
+ *     does: the key can only notice the move because the address is saved
+ *     before it.
  */
 final class SettingsPageTest extends TestCase {
 
@@ -141,6 +148,13 @@ final class SettingsPageTest extends TestCase {
 	private array $read_options = array();
 
 	/**
+	 * Every notice handed to `add_settings_error`, in the order it arrived.
+	 *
+	 * @var list<array{setting: string, code: string, message: string, type: string}>
+	 */
+	private array $notices = array();
+
+	/**
 	 * Installs the doubles of the WordPress functions the class under test
 	 * reaches for.
 	 *
@@ -151,6 +165,7 @@ final class SettingsPageTest extends TestCase {
 		Monkey\setUp();
 		Functions\stubTranslationFunctions();
 		Functions\stubEscapeFunctions();
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'production' );
 
 		$this->options = array(
 			Constants::OPTION_BASE_URL         => 'https://app.factuarea.example',
@@ -168,8 +183,20 @@ final class SettingsPageTest extends TestCase {
 		$this->submenu_pages       = array();
 		$this->rest_base           = 'https://shop.example/wp-json/';
 		$this->read_options        = array();
+		$this->notices             = array();
 
 		$this->capture_admin_registrations();
+
+		Functions\when( 'add_settings_error' )->alias(
+			function ( string $setting, string $code, string $message, string $type = 'error' ): void {
+				$this->notices[] = array(
+					'setting' => $setting,
+					'code'    => $code,
+					'message' => $message,
+					'type'    => $type,
+				);
+			}
+		);
 
 		Functions\when( 'get_option' )->alias(
 			function ( string $name, $default_value = false ) {
@@ -442,10 +469,10 @@ final class SettingsPageTest extends TestCase {
 			$this->registered_settings[ Constants::OPTION_API_BASE_URL ]['args']['default'] ?? null,
 			'The API address is the one setting a merchant of the hosted product never has to learn about, so it ships with the hosted address already in it.'
 		);
-		$this->assertSame(
+		$this->assertNotSame(
 			$this->registered_settings[ Constants::OPTION_BASE_URL ]['args']['sanitize_callback'],
 			$this->registered_settings[ Constants::OPTION_API_BASE_URL ]['args']['sanitize_callback'],
-			'Both addresses are cleaned the same way. Two sanitisers for two addresses is two places for the trailing slash rule to drift apart.'
+			'The API address is the one the API key is sent to, so it answers to stricter rules than the delivery address.'
 		);
 	}
 
@@ -604,14 +631,14 @@ final class SettingsPageTest extends TestCase {
 
 	/**
 	 * The screen says the signing secret is pasted into the CONNECTION, not into
-	 * the store, and that stores under one connection share it.
+	 * the store, and that each store has its own.
 	 *
-	 * MEASURED on 2026-09-02 against the receiver: the store creation endpoint
-	 * does not accept a signing secret at all, and the verifier reads it from
-	 * the credentials of the integration. A merchant told to paste it "into the
-	 * store" looks for a field that does not exist, and the deliveries of a shop
-	 * whose secret was never stored anywhere are all rejected as unsigned - with
-	 * the screen that misled them still saying the secret is stored.
+	 * The store creation endpoint does not accept a signing secret at all: the
+	 * only field for it is the one of the connection form, which keeps it for the
+	 * shop whose address is typed next to it. A merchant told to paste it "into
+	 * the store" looks for a field that does not exist, and the deliveries of a
+	 * shop whose secret was never stored anywhere are all rejected as unsigned -
+	 * with the screen that misled them still saying the secret is stored.
 	 *
 	 * The copy is asserted in BOTH places it appears, because they are read at
 	 * different moments and only one of them can be seen at a time: the merchant
@@ -627,9 +654,9 @@ final class SettingsPageTest extends TestCase {
 
 		$this->assertStringContainsString( 'WooCommerce connection', $before );
 		$this->assertStringContainsString(
-			'connection signs with the same value',
+			'Every store has its own secret',
 			$before,
-			'Several shops can hang off one connection, so the merchant has to be told the secret is shared before they generate a second one and silently break the first shop.'
+			'Several shops can hang off one connection, and the platform keeps one secret for each: reusing one would let whoever runs a shop sign for the other.'
 		);
 		$this->assertStringNotContainsString(
 			'paste it into the store you registered',
@@ -643,7 +670,7 @@ final class SettingsPageTest extends TestCase {
 
 		$this->assertStringContainsString( $secret, $reveal, 'The reveal is the render this copy is read on.' );
 		$this->assertStringContainsString( 'WooCommerce connection', $reveal );
-		$this->assertStringContainsString( 'connection signs with the same value', $reveal );
+		$this->assertStringContainsString( 'Every store has its own secret', $reveal );
 	}
 
 	/**
@@ -965,6 +992,279 @@ final class SettingsPageTest extends TestCase {
 		);
 		$this->assertSame( self::STORED_API_KEY, $page->sanitize_api_key( null ) );
 		$this->assertSame( 'fk_live_NEWKEY', $page->sanitize_api_key( ' fk_live_NEWKEY ' ) );
+	}
+
+	/**
+	 * An API address that does not use https is refused, said so on the screen,
+	 * and the address that was in force stays in force.
+	 *
+	 * @return void
+	 */
+	public function test_an_api_address_without_https_is_refused_and_the_previous_one_is_kept(): void {
+		$refused = array(
+			'plain http'                 => 'http://api.other.example',
+			'no scheme'                  => 'api.other.example',
+			'another scheme'             => 'ftp://api.other.example',
+			'no host'                    => 'https://',
+			'http on a localhost prefix' => 'http://localhost.other.example',
+		);
+
+		foreach ( $refused as $case => $address ) {
+			$this->notices = array();
+
+			$this->assertSame(
+				'https://api.factuarea.example',
+				( new SettingsPage() )->sanitize_api_base_url( $address ),
+				sprintf( 'Case "%s": the previous address has to be kept.', $case )
+			);
+			$this->assertCount( 1, $this->notices, sprintf( 'Case "%s": the refusal has to be said on the screen.', $case ) );
+			$this->assertSame( SettingsPage::OPTION_GROUP, $this->notices[0]['setting'], 'The screen prints the notices of its own group and no others.' );
+			$this->assertSame( 'error', $this->notices[0]['type'] );
+		}
+	}
+
+	/**
+	 * https is accepted, http only for localhost, and an empty field still means
+	 * the default address.
+	 *
+	 * @return void
+	 */
+	public function test_an_https_api_address_and_a_localhost_one_are_accepted(): void {
+		$page = new SettingsPage();
+
+		$this->assertSame( 'https://api.self.hosted.example', $page->sanitize_api_base_url( '  https://api.self.hosted.example/  ' ) );
+		$this->assertSame( 'http://localhost:8080', $page->sanitize_api_base_url( 'http://localhost:8080' ) );
+		$this->assertSame( '', $page->sanitize_api_base_url( '' ) );
+		$this->assertSame( array(), $this->notices );
+	}
+
+	/**
+	 * Moving the API address to another host without typing a key drops the
+	 * stored one, and the screen says so.
+	 *
+	 * @return void
+	 */
+	public function test_moving_the_api_address_to_another_host_drops_the_stored_key(): void {
+		foreach ( array( 'https://api.other.example', 'https://api.factuarea.example:8443', 'https://api.factuarea.example.other.example' ) as $address ) {
+			$this->options[ Constants::OPTION_API_BASE_URL ] = 'https://api.factuarea.example';
+			$this->options[ Constants::OPTION_API_KEY ]      = self::STORED_API_KEY;
+			$this->notices                                   = array();
+
+			$this->submit_form( new SettingsPage(), array( Constants::OPTION_API_BASE_URL => $address ) );
+
+			$this->assertSame( $address, $this->options[ Constants::OPTION_API_BASE_URL ] );
+			$this->assertSame(
+				'',
+				$this->options[ Constants::OPTION_API_KEY ],
+				sprintf( 'A key stored for one host is not sent to "%s": it has to be typed again.', $address )
+			);
+			$this->assertCount( 1, $this->notices, 'A key that disappears without a word reads as a broken connection.' );
+			$this->assertSame( 'warning', $this->notices[0]['type'] );
+			$this->assert_carries_no_credential( $this->notices[0]['message'], 'the notice about the dropped key' );
+		}
+	}
+
+	/**
+	 * While the host stays the same the stored key stays, however the address is
+	 * written.
+	 *
+	 * @return void
+	 */
+	public function test_the_stored_key_is_kept_while_the_host_stays_the_same(): void {
+		$addresses = array(
+			'https://api.factuarea.example',
+			'https://api.factuarea.example/',
+			'https://API.Factuarea.Example',
+			'https://api.factuarea.example:443',
+			'https://api.factuarea.example/public',
+		);
+
+		foreach ( $addresses as $address ) {
+			$this->options[ Constants::OPTION_API_BASE_URL ] = 'https://api.factuarea.example';
+			$this->options[ Constants::OPTION_API_KEY ]      = self::STORED_API_KEY;
+
+			$this->submit_form( new SettingsPage(), array( Constants::OPTION_API_BASE_URL => $address ) );
+
+			$this->assertSame(
+				self::STORED_API_KEY,
+				$this->options[ Constants::OPTION_API_KEY ],
+				sprintf( '"%s" is the same host, so the key has to stay.', $address )
+			);
+		}
+
+		$this->assertSame( array(), $this->notices );
+	}
+
+	/**
+	 * A key typed in the same save as the new address is the key of that
+	 * address.
+	 *
+	 * @return void
+	 */
+	public function test_a_key_typed_along_with_the_new_address_is_stored(): void {
+		$this->submit_form(
+			new SettingsPage(),
+			array(
+				Constants::OPTION_API_BASE_URL => 'https://api.other.example',
+				Constants::OPTION_API_KEY      => 'fk_live_NEWKEY',
+			)
+		);
+
+		$this->assertSame( 'https://api.other.example', $this->options[ Constants::OPTION_API_BASE_URL ] );
+		$this->assertSame( 'fk_live_NEWKEY', $this->options[ Constants::OPTION_API_KEY ] );
+		$this->assertSame( array(), $this->notices );
+	}
+
+	/**
+	 * A refused address moves nothing, so it drops nothing.
+	 *
+	 * @return void
+	 */
+	public function test_a_refused_address_keeps_the_stored_key(): void {
+		$this->submit_form( new SettingsPage(), array( Constants::OPTION_API_BASE_URL => 'http://api.other.example' ) );
+
+		$this->assertSame( 'https://api.factuarea.example', $this->options[ Constants::OPTION_API_BASE_URL ] );
+		$this->assertSame( self::STORED_API_KEY, $this->options[ Constants::OPTION_API_KEY ] );
+	}
+
+	/**
+	 * The default address and no address at all are one host; leaving a custom
+	 * address for the default is a move like any other.
+	 *
+	 * @return void
+	 */
+	public function test_the_default_address_counts_as_the_host_it_points_at(): void {
+		unset( $this->options[ Constants::OPTION_API_BASE_URL ] );
+
+		$this->submit_form( new SettingsPage(), array() );
+
+		$this->assertSame(
+			self::STORED_API_KEY,
+			$this->options[ Constants::OPTION_API_KEY ],
+			'A shop that never saved the address posts the pre-filled default on its first save. That is not a move.'
+		);
+
+		$this->options[ Constants::OPTION_API_BASE_URL ] = 'https://api.self.hosted.example';
+
+		$this->submit_form( new SettingsPage(), array( Constants::OPTION_API_BASE_URL => '' ) );
+
+		$this->assertSame( '', $this->options[ Constants::OPTION_API_KEY ], 'Emptying the field sends the reads back to the hosted address, which is another host.' );
+	}
+
+	/**
+	 * The delivery address answers to the same rule as the API one: orders and
+	 * their signature travel to it.
+	 *
+	 * @return void
+	 */
+	public function test_a_delivery_address_without_https_is_refused_and_the_previous_one_is_kept(): void {
+		foreach ( array( 'http://app.other.example', 'app.other.example', 'ftp://app.other.example' ) as $address ) {
+			$this->notices = array();
+
+			$this->assertSame(
+				'https://app.factuarea.example',
+				( new SettingsPage() )->sanitize_delivery_base_url( $address ),
+				$address
+			);
+			$this->assertCount( 1, $this->notices, $address );
+		}
+
+		$page = new SettingsPage();
+		$this->assertSame( 'https://app.other.example', $page->sanitize_delivery_base_url( ' https://app.other.example/ ' ) );
+		$this->assertSame( 'http://localhost:8080', $page->sanitize_delivery_base_url( 'http://localhost:8080' ) );
+		$this->assertSame( '', $page->sanitize_delivery_base_url( '' ) );
+	}
+
+	/**
+	 * A local test shop delivers to whatever its environment offers.
+	 *
+	 * @return void
+	 */
+	public function test_a_local_test_shop_may_store_a_plain_http_delivery_address(): void {
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'local' );
+
+		$this->assertSame( 'http://wordpress', ( new SettingsPage() )->sanitize_delivery_base_url( 'http://wordpress' ) );
+		$this->assertSame( array(), $this->notices );
+	}
+
+	/**
+	 * The delivery field shows where the deliveries really go, so that the next
+	 * save stores it.
+	 *
+	 * @return void
+	 */
+	public function test_the_delivery_field_shows_the_https_form_of_a_stored_address(): void {
+		$this->options[ Constants::OPTION_BASE_URL ] = 'http://app.factuarea.example';
+
+		$field = $this->capture( static fn ( SettingsPage $subject ) => $subject->render_base_url_field(), new SettingsPage() );
+
+		$this->assertStringContainsString( 'value="https://app.factuarea.example"', $field );
+		$this->assertStringContainsString( 'It has to start with https://', $field );
+	}
+
+	/**
+	 * A shop already connected through an address stored before https was
+	 * required goes on working when it saves the screen.
+	 *
+	 * @return void
+	 */
+	public function test_an_address_stored_earlier_survives_a_save_of_the_screen(): void {
+		$this->options[ Constants::OPTION_API_BASE_URL ] = 'http://api.staging.example';
+
+		$this->assertSame( 'https://api.staging.example', SettingsPage::api_base_url(), 'The reads already go over https.' );
+
+		$this->submit_form( new SettingsPage(), array() );
+
+		$this->assertSame( 'https://api.staging.example', $this->options[ Constants::OPTION_API_BASE_URL ], 'The field posts what it shows.' );
+		$this->assertSame(
+			self::STORED_API_KEY,
+			$this->options[ Constants::OPTION_API_KEY ],
+			'Moving the same host to https is not a move to another host, so nothing has to be typed again.'
+		);
+	}
+
+	/**
+	 * The two fields involved say the rule where the merchant types.
+	 *
+	 * @return void
+	 */
+	public function test_the_two_fields_say_when_the_stored_key_is_dropped(): void {
+		$page = new SettingsPage();
+
+		$this->assertStringContainsString( 'https', $this->capture( static fn ( SettingsPage $subject ) => $subject->render_api_base_url_field(), $page ) );
+		$this->assertStringContainsString( 'another host', $this->capture( static fn ( SettingsPage $subject ) => $subject->render_api_key_field(), $page ) );
+	}
+
+	/**
+	 * The generation action stores the secret even though the sanitiser of that
+	 * option is hooked, as it is on every administration request.
+	 *
+	 * @return void
+	 */
+	public function test_the_generated_secret_is_stored_through_its_own_sanitiser(): void {
+		$page = new SettingsPage();
+		$page->register_settings();
+
+		Functions\when( 'update_option' )->alias(
+			function ( string $name, $value ): bool {
+				$this->write_as_wordpress( $name, $value );
+
+				return true;
+			}
+		);
+
+		$secret = $page->rotate_signing_secret();
+
+		$this->assertSame(
+			$secret,
+			$this->options[ Constants::OPTION_SIGNING_SECRET ],
+			'WordPress runs the sanitiser on every write of the option, not only on a submitted form.'
+		);
+		$this->assertSame(
+			$secret,
+			$page->sanitize_signing_secret( 'an-attacker-chosen-secret' ),
+			'Once the generation is over, nothing handed to the sanitiser replaces the stored secret.'
+		);
 	}
 
 	/**
@@ -1675,6 +1975,46 @@ final class SettingsPageTest extends TestCase {
 		}
 
 		return $reported;
+	}
+
+	/**
+	 * Writes an option the way `update_option` does once the settings are
+	 * registered: through the registered sanitiser first.
+	 *
+	 * @param string $option Option name.
+	 * @param mixed  $value  Value being written.
+	 * @return void
+	 */
+	private function write_as_wordpress( string $option, $value ): void {
+		$sanitize = $this->registered_settings[ $option ]['args']['sanitize_callback'] ?? null;
+
+		$this->options[ $option ] = null === $sanitize ? $value : $sanitize( $value );
+	}
+
+	/**
+	 * Saves the whole form as `options.php` does: every registered option, in
+	 * registration order, with what the screen pre-fills unless overridden.
+	 *
+	 * @param SettingsPage         $page    Screen being saved.
+	 * @param array<string, mixed> $changes What the merchant typed.
+	 * @return void
+	 */
+	private function submit_form( SettingsPage $page, array $changes ): void {
+		$page->register_settings();
+
+		$posted = array_merge(
+			$this->options,
+			array(
+				Constants::OPTION_API_BASE_URL   => SettingsPage::api_base_url(),
+				Constants::OPTION_API_KEY        => '',
+				Constants::OPTION_SIGNING_SECRET => null,
+			),
+			$changes
+		);
+
+		foreach ( array_keys( $this->registered_settings ) as $option ) {
+			$this->write_as_wordpress( $option, $posted[ $option ] ?? null );
+		}
 	}
 
 	/**

@@ -97,6 +97,60 @@ secret changes both directions at once.
 
 ## 3. The signature
 
+There are two schemes, both keyed with the signing secret of the shop, because
+the platform and the shops update on different days.
+
+### 3.1 The timed scheme
+
+| Header | Value |
+| --- | --- |
+| `X-Factuarea-Signature-V2` | `base64( hmac_sha256( material, signing secret ) )` |
+| `X-Factuarea-Timestamp` | The instant of this attempt, in Unix seconds |
+| `X-Factuarea-Store-Id` | The store the notice is addressed to |
+
+The material is five values joined with one line feed each, with no trailing one:
+
+```
+v2
+{timestamp}
+{route}
+{store_id}
+{raw body}
+```
+
+`{route}` is the REST route of the receiver - `/factuarea/v1/order-status` -
+without the site address, a subdirectory or the `wp-json` prefix, so it is the
+same on a shop with any of them. In PHP:
+
+```php
+base64_encode( hash_hmac( 'sha256', implode( "\n", array( 'v2', $timestamp, $route, $store_id, $raw_body ) ), $secret, true ) )
+```
+
+The receiver checks, in this order:
+
+1. The signature corresponds. Otherwise `401`.
+2. The store named is the one configured in **Store identifier**, compared without regard to case. A shop that left the field empty accepts whichever is signed. Otherwise `401`.
+3. The instant is at most **900 seconds** away from the clock of the shop, in either direction. Otherwise `503`, which the sender retries: it signs again on every attempt, so a shop whose clock is wrong has the whole retry schedule to be put right.
+
+**Every attempt is signed again.** A sender that signed once and replayed the
+same headers on a retry would be answered `503` fifteen minutes later.
+
+#### The vector of the timed scheme
+
+| | Value |
+| --- | --- |
+| Secret | `secreto-de-la-tienda` |
+| Timestamp | `1789812000` |
+| Route | `/factuarea/v1/order-status` |
+| Store | `01931b3e-7c4a-7f2e-9a8b-3c5d6e7f8a0d` |
+| Body, exact bytes | `{"order_id":"1042","status":"shipped"}` |
+| `X-Factuarea-Signature-V2` | `ImoMHKrQQkteROSMIrVXWXjDfvyMrpEc3dREmDn9clI=` |
+
+It lives in `tests/fixtures/inbound-signature-v2-vectors.json`. It was computed
+with `openssl`, outside this plugin, and the sender has to produce that same value.
+
+### 3.2 The body-only scheme
+
 ```
 X-Factuarea-Signature: base64( hmac_sha256( raw body, signing secret ) )
 ```
@@ -106,18 +160,33 @@ the fourth argument is not optional: without it the digest comes back in
 hexadecimal, and the base64 of that string is a perfectly well-formed value that
 verifies nowhere.
 
-**What is verified is the exact byte sequence that arrived**, read before
-anything decodes it. Re-serialising the document first -
+It is the scheme the platform emitted before the timed one, and it is accepted
+**only on the order status and refund routes**, and only while this shop has no
+reason to expect better:
+
+* A delivery carrying `X-Factuarea-Signature-V2` is judged by that header alone. A wrong timed signature is never rescued by the body-only one next to it.
+* Without that header, the body-only one is accepted until the shop has taken a timed delivery, and for **48 hours** after that first one. The two days cover a deployment of the platform, where two of its releases emit at once, and a release withdrawn right after it. After them a body-only delivery is answered `401`.
+* What the shop learnt is remembered against a fingerprint of the signing secret, so generating a new secret starts over.
+
+**A sender therefore carries both sets of headers** for as long as there may be
+shops on an earlier version of this plugin, which read `X-Factuarea-Signature`
+and ignore the rest.
+
+The catalogue push never had a sender, so it takes the timed scheme and no other.
+So does the invoice correlation route (section 9.1).
+
+**In both schemes what is verified is the exact byte sequence that arrived**,
+read before anything decodes it. Re-serialising the document first -
 `json_encode( json_decode( $body ) )` - returns an equivalent document and
 different bytes: key order, spacing, escaping of `/` and of non-ASCII, number
 notation. The comparison is made in constant time.
 
-The receiver answers `401`, **without a body**, for all three ways of failing:
-no header, a signature that does not correspond, and a shop with no signing
-secret configured. Telling them apart is free information for whoever is probing
-and useless to a legitimate sender, which either holds the secret or does not.
+The receiver answers `401`, **without a body**, for every way of failing to
+authenticate: no header, a signature that does not correspond, another store, and
+a shop with no signing secret configured. Telling them apart is free information
+for whoever is probing and useless to a legitimate sender.
 
-### 3.1 The frozen vector
+#### The frozen vector of the body-only scheme
 
 Copied character for character from the platform's contract, where it is asserted
 against the real sender. A receiver is written against this:
@@ -139,7 +208,7 @@ The same vectors, with their negative cases, live in
 it moves upstream first and is copied here afterwards. Editing a signature on its
 own to make a red test pass is editing the answer key.
 
-### 3.2 The same header name carries a different scheme on another lane
+### 3.3 The same header name carries a different scheme on another lane
 
 This is the mistake this section exists to prevent, and it costs every delivery of
 this lane when it is made.
@@ -503,7 +572,8 @@ it owns, not a half-failure to undo.
 | `403` | yes | **Permanent.** The receiver is installed and switched off. |
 | `404` | yes | **Permanent.** The order named is not one of this shop's. |
 | `422` | yes | **Permanent.** The body is not one this contract can read. |
-| `429` | yes | **Retryable.** The only answer of this side the sender comes back from, with the shared retry schedule. |
+| `429` | yes | **Retryable**, with the shared retry schedule. |
+| `503` | yes | **Retryable.** The delivery authenticates and its instant is too far from the clock of the shop (section 3.1). Nothing was claimed. The invoice correlation route answers it without a body. |
 
 The map is closed - `200` belongs to the catalogue lane alone, because there the
 answer IS the per-article outcome. A receiver that answered a status outside it would be
@@ -530,7 +600,7 @@ notice, not in a log line, not in a diagnostic dump, whole or truncated.
 
 ### 8.1 The order a receiver runs in, which is part of the contract
 
-1. Verify the signature over the **raw** body. Failure is `401`, with no body, before anything is decoded.
+1. Verify the signature over the **raw** body (section 3). Failure is `401`, with no body, before anything is decoded; an authentic delivery out of time is `503`.
 2. Read the receiver's switch. Off is `403`, **without claiming anything**.
 3. Read the body. A shape this contract cannot read is `422`, **without claiming anything**.
 4. Check the idempotency key against the column length. Too long is `422`, before claiming.
@@ -632,7 +702,7 @@ to end, 2026-09-18).
 
 The `invoice-correlation` route of this plugin, which predates everything
 described above, **still has no sender**, and nothing in this work gives it one.
-Its receiver is left exactly as it is.
+Its receiver takes the timed signature of section 3.1 and no other.
 
 Closing that loop needs one of two things, and both belong to the platform and to
 another change: either the public v1 representation of an **invoice** emits its
@@ -655,7 +725,8 @@ invoice, and it does not stand in for it.
 | What you see | What it usually is |
 | --- | --- |
 | Every notice answered `404` | Either the order is not this shop's, or the site serves its REST routes as a query argument. Check the permalink setting first: the settings screen warns when the composed address is the query-argument form. |
-| Every notice answered `401`, and the merchant is sure of the secret | The signing secret stored here is not the one Factuarea signs with. Generate a new one and paste it into the WooCommerce connection that backs this store. A sender that signed with the webhook-lane scheme gets the same answer; section 3.2. |
+| Every notice answered `401`, and the merchant is sure of the secret | The signing secret stored here is not the one Factuarea signs with. Generate a new one and paste it into the WooCommerce connection that backs this store. Or the **Store identifier** field holds something other than the identifier of this store in Factuarea. A sender that signed with the webhook-lane scheme gets the same answer; section 3.3. |
+| Every notice answered `503` with a message about the clock | The clock of the server is more than fifteen minutes off. Once it is right, the retries are applied. |
 | Every notice answered `403` | The receiver is switched off. Nothing was recorded, so switching it on and letting the sender retry applies the notice normally. |
 | A notice answered `409` that the merchant says never happened | The key was claimed by an earlier delivery. Look for that delivery: the row in `<prefix>factuarea_inbound` carries when it was received and when its effect landed. A row received and never dated is a receiver that died between the claim and the effect. |
 | A status applied, and the order still showing its old WooCommerce status | That is the contract, not a defect. The native status is never touched; the received status is shown next to it. |

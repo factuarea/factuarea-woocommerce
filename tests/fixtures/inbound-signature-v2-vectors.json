@@ -1,0 +1,13 @@
+{
+    "purpose": "Reference vector for the signature of an INCOMING delivery that covers the instant, the route and the store, the one Inbound\\InboundDeliveryAuthenticator decides on. The value was computed OUTSIDE this plugin, with `openssl dgst -sha256 -hmac <secret> -binary | base64` over the signed material, so the verifier is not measured against itself. The sender of the platform has to produce exactly this value from these operands.",
+    "algorithm": "base64_encode( hash_hmac( 'sha256', \"v2\\n{timestamp}\\n{route}\\n{store_id}\\n{raw_body}\", secret, true ) ). The separator is one line feed. The route is the REST route of the receiver, without the site address or the wp-json prefix.",
+    "do_not_translate": "The body and the secret are the Spanish literals of the frozen vector of the first scheme. The secret is not a real credential.",
+    "vector": {
+        "secret": "secreto-de-la-tienda",
+        "timestamp": "1789812000",
+        "route": "/factuarea/v1/order-status",
+        "store_id": "01931b3e-7c4a-7f2e-9a8b-3c5d6e7f8a0d",
+        "body": "{\"order_id\":\"1042\",\"status\":\"shipped\"}",
+        "presented": "ImoMHKrQQkteROSMIrVXWXjDfvyMrpEc3dREmDn9clI="
+    }
+}

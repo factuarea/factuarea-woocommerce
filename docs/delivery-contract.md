@@ -136,8 +136,8 @@ updated the plugin.
 
 **Why the identifier and not the origin address.** The address already travels, in
 `X-WC-Webhook-Source`, and it does not tell two shops registered under the **same
-Factuarea connection** apart: they share a signing secret, and the source header
-is whatever each site calls itself. The identifier is the value the merchant
+Factuarea connection** apart: shops connected before each one had its own secret
+may still share it, and the source header is whatever each site calls itself. The identifier is the value the merchant
 pasted from Factuarea, so it is exactly the key an identity extractor on the other
 side would need. Guessing which of two shops sent a sale is guessing which company
 it invoices against.
@@ -183,16 +183,18 @@ receiver answers 401 and the cause is invisible from this end. The receiver veri
 in constant time against the raw request body it captured before touching anything
 else.
 
-The signing secret is per WooCommerce connection in Factuarea, not per store, and it
+The signing secret is per store: each shop generates its own and Factuarea keeps it
+for that store. A store connected before that keeps the one of its connection. It
 is a **write** credential: it signs the deliveries that leave, and it verifies every
 delivery that arrives - the correlation callback and the inbound receivers alike.
 It never authenticates a read. The API key is a **read** credential: the connection
 test and the invoice PDF. It never signs.
 
-The incoming direction uses a **different header name** and the same scheme; the
-one that is easy to get wrong is the platform's outbound-webhook lane, which shares
-the incoming header name and uses another scheme entirely. All three are set out in
-[inbound-contract.md](inbound-contract.md), section 3.2.
+The incoming direction uses **different header names**: a timed scheme that also
+covers the instant, the route and the store, and a body-only one with the scheme of
+this document. The one that is easy to get wrong is the platform's outbound-webhook
+lane, which shares the body-only header name and uses another scheme entirely. All
+of them are set out in [inbound-contract.md](inbound-contract.md), section 3.
 
 An empty secret does not produce a delivery. Signing raises a typed error, the entry
 is settled with that reason, and it is not retried. Sending unsigned would come back

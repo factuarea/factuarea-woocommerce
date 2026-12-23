@@ -1,0 +1,92 @@
+# Scans the development tooling with Trivy and fails on a HIGH or CRITICAL advisory that already
+# has a fixed version. Neither composer.lock nor package-lock.json is committed in this
+# repository, so both are resolved in the job. None of it ships with the plugin.
+#
+# Exceptions live in `.trivyignore.yaml`, each with a `statement` (why) and an `expired_at`
+# date. Once that date passes, Trivy stops applying the exception.
+name: Security Scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *" # daily: new advisories appear without the code changing
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
+        with:
+          # The floor the plugin declares, and the runtime release.yml builds with.
+          php-version: '8.1'
+          coverage: none
+          tools: composer:v2
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Resolve the lockfiles
+        # What ci.yml would resolve today, without installing or running anything. A committed
+        # lock file is scanned as it is.
+        run: |
+          set -euo pipefail
+          if [ ! -f composer.lock ]; then
+            composer update --no-install --no-plugins --no-scripts --no-interaction --no-progress
+          fi
+          if [ ! -f package-lock.json ]; then
+            npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          fi
+
+      - name: Install Trivy
+        # Official binary of a fixed release, checked against its SHA-256; no third-party
+        # action. To upgrade: pick a release published at least 7 days ago and change both
+        # checksums too (listed in the release's `trivy_<version>_checksums.txt`).
+        env:
+          TRIVY_VERSION: "0.77.0"
+          TRIVY_SHA256_X64: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
+          TRIVY_SHA256_ARM64: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64) asset=Linux-64bit sha256="$TRIVY_SHA256_X64" ;;
+            aarch64 | arm64) asset=Linux-ARM64 sha256="$TRIVY_SHA256_ARM64" ;;
+            *) echo "No pinned binary for this architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          archive="$RUNNER_TEMP/trivy.tar.gz"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 300 -o "$archive" \
+            "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_${asset}.tar.gz"
+          echo "$sha256  $archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/trivy-bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/trivy-bin" trivy
+          echo "$RUNNER_TEMP/trivy-bin" >> "$GITHUB_PATH"
+
+      - name: Scan dependencies
+        # Development dependencies are included on purpose: they are all this repository has.
+        run: |
+          set -euo pipefail
+          args=(--scanners vuln --include-dev-deps --no-progress)
+
+          # A scan that never reached a lockfile is green too, so that is checked first.
+          trivy fs "${args[@]}" --list-all-pkgs --format json --output "$RUNNER_TEMP/packages.json" .
+          for lockfile in composer.lock package-lock.json; do
+            if ! jq -e --arg target "$lockfile" 'any(.Results[]?; .Target == $target and (.Packages | length) > 0)' \
+              "$RUNNER_TEMP/packages.json" >/dev/null; then
+              echo "::error::Trivy read no package from ${lockfile}, so it was not scanned." >&2
+              exit 1
+            fi
+          done
+
+          args+=(--severity "HIGH,CRITICAL" --ignore-unfixed --exit-code 1)
+          if [[ -f .trivyignore.yaml ]]; then args+=(--ignorefile .trivyignore.yaml); fi
+          trivy fs "${args[@]}" .

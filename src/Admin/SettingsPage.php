@@ -12,6 +12,7 @@ namespace Factuarea\WooCommerce\Admin;
 
 use Factuarea\WooCommerce\Contract\Constants;
 use Factuarea\WooCommerce\Outbox\OutboxRepository;
+use Factuarea\WooCommerce\Transport\SecureAddress;
 
 /**
  * Everything the merchant configures, plus the one notice that keeps a stalled
@@ -61,11 +62,22 @@ use Factuarea\WooCommerce\Outbox\OutboxRepository;
  * would wipe both credentials on every single save of an unrelated setting.
  *
  * So the two credential sanitisers return the STORED value when the submission
- * is empty or absent, and the signing secret's sanitiser ignores its input
- * entirely - the only thing that ever sets it is the generation action, which
- * has its own nonce and its own capability check. Rotating the API key is
- * pasting a new one; there is no "clear it" control, because the case that needs
- * one is uninstalling, and uninstalling deletes it.
+ * is empty or absent, and the signing secret's sanitiser ignores what a form
+ * posts - the only thing that ever sets it is the generation action, which has
+ * its own nonce and its own capability check. Rotating the API key is pasting a
+ * new one; there is no "clear it" control, because the case that needs one is
+ * uninstalling, and uninstalling deletes it.
+ *
+ * ---------------------------------------------------------------------------
+ * THE API KEY BELONGS TO THE HOST IT WAS SAVED FOR
+ * ---------------------------------------------------------------------------
+ * The key is sent with every read to the API address, so two rules hold the
+ * pair together. The address has to use https (`Transport\SecureAddress` names
+ * the two exceptions, and it is the rule of the delivery address too), and a
+ * save that moves it to another host removes the stored key unless a new one is
+ * typed in that same save. The second rule depends on the order of registration:
+ * WordPress saves the options of a page in the order they were registered, so
+ * the address is registered before the key.
  *
  * ---------------------------------------------------------------------------
  * THE TWO RECEIVERS: OFF BY DEFAULT, ONE SECRET, AND NO CONDITION ON EITHER
@@ -268,6 +280,22 @@ final class SettingsPage {
 	private ?ConnectionTester $tester;
 
 	/**
+	 * Whether this request moves the API address to another host. Written by the
+	 * sanitiser of the address and read by the sanitiser of the key.
+	 *
+	 * @var bool
+	 */
+	private bool $api_host_changed = false;
+
+	/**
+	 * The signing secret the generation action is writing, only while it writes
+	 * it.
+	 *
+	 * @var string
+	 */
+	private string $secret_being_written = '';
+
+	/**
 	 * Constructor.
 	 *
 	 * Every argument is optional, so the wiring phase keeps registering this
@@ -343,7 +371,7 @@ final class SettingsPage {
 			Constants::OPTION_BASE_URL,
 			array(
 				'type'              => 'string',
-				'sanitize_callback' => array( $this, 'sanitize_base_url' ),
+				'sanitize_callback' => array( $this, 'sanitize_delivery_base_url' ),
 				'show_in_rest'      => false,
 				'default'           => '',
 			)
@@ -353,7 +381,7 @@ final class SettingsPage {
 			Constants::OPTION_API_BASE_URL,
 			array(
 				'type'              => 'string',
-				'sanitize_callback' => array( $this, 'sanitize_base_url' ),
+				'sanitize_callback' => array( $this, 'sanitize_api_base_url' ),
 				'show_in_rest'      => false,
 				'default'           => Constants::DEFAULT_API_BASE_URL,
 			)
@@ -593,7 +621,8 @@ final class SettingsPage {
 	 * @return void
 	 */
 	public function render_base_url_field(): void {
-		$value = (string) get_option( Constants::OPTION_BASE_URL, '' );
+		// What the field shows is where the deliveries go, so the next save stores it.
+		$value = SecureAddress::for_sending( (string) get_option( Constants::OPTION_BASE_URL, '' ) );
 		?>
 		<input
 			type="url"
@@ -609,6 +638,12 @@ final class SettingsPage {
 			<?php
 			echo esc_html__(
 				'Address of the Factuarea installation this shop delivers to, without a trailing slash. Paths are appended to it, so an address that points at a page instead of the application makes every delivery answer 404.',
+				'factuarea-for-woocommerce'
+			);
+			?>
+			<?php
+			echo esc_html__(
+				'It has to start with https:// (http:// is accepted only for a local test shop).',
 				'factuarea-for-woocommerce'
 			);
 			?>
@@ -637,6 +672,12 @@ final class SettingsPage {
 			<?php
 			echo esc_html__(
 				'Address the plugin reads from: the connection test and the invoice PDFs. It is a different address from the one above, because Factuarea serves its API on its own host, and leaving it at the suggested value is right for a Factuarea account. Change it only for a self-hosted or staging installation.',
+				'factuarea-for-woocommerce'
+			);
+			?>
+			<?php
+			echo esc_html__(
+				'It has to start with https:// (http:// is accepted only for a local test shop). Moving it to another host removes the stored API key, so paste the key again in the same save.',
 				'factuarea-for-woocommerce'
 			);
 			?>
@@ -669,7 +710,7 @@ final class SettingsPage {
 			?>
 			<?php
 			echo esc_html__(
-				'This key only reads: it runs the connection test and downloads invoice PDFs, and it never signs a delivery. Create it in Factuarea, then paste it here. Leaving this field empty keeps the key already stored.',
+				'This key only reads: it runs the connection test and downloads invoice PDFs, and it never signs a delivery. Create it in Factuarea, then paste it here. Leaving this field empty keeps the key already stored, unless the API address above moves to another host.',
 				'factuarea-for-woocommerce'
 			);
 			?>
@@ -937,7 +978,7 @@ final class SettingsPage {
 			<?php
 			echo $stored
 				? esc_html__( 'A signing secret is stored. It is shown once, when it is generated, and never again - not even in part.', 'factuarea-for-woocommerce' )
-				: esc_html__( 'No signing secret yet. Generate one, then paste it into the WooCommerce connection of Factuarea that backs this store. The secret belongs to the connection rather than to a single store, so every shop registered under that connection signs with the same value.', 'factuarea-for-woocommerce' );
+				: esc_html__( 'No signing secret yet. Generate one, then paste it into the WooCommerce connection of Factuarea, with the address of this shop. Every store has its own secret, so do not reuse the one of another shop.', 'factuarea-for-woocommerce' );
 			?>
 		</p>
 		<?php if ( $stored ) : ?>
@@ -955,7 +996,7 @@ final class SettingsPage {
 	}
 
 	/**
-	 * Sanitiser of the base address.
+	 * Cleaning shared by the two addresses.
 	 *
 	 * @param mixed $value Submitted value.
 	 * @return string Cleaned address, without a trailing slash.
@@ -969,23 +1010,108 @@ final class SettingsPage {
 	}
 
 	/**
-	 * Sanitiser of the API key.
-	 *
-	 * An empty or absent submission keeps the stored key. See the class docblock
-	 * for why that rule exists and is not a convenience.
+	 * Sanitiser of the delivery address: orders and their signature travel to
+	 * it.
 	 *
 	 * @param mixed $value Submitted value.
-	 * @return string The submitted key, or the stored one when nothing was
-	 *                submitted.
+	 * @return string The cleaned address, or the stored one when the submitted
+	 *                address is refused.
+	 */
+	public function sanitize_delivery_base_url( $value ): string {
+		return $this->encrypted_address(
+			Constants::OPTION_BASE_URL,
+			$value,
+			esc_html__( 'The Factuarea address has to start with https:// (http:// is accepted only for a local test shop). The address that was already stored has been kept.', 'factuarea-for-woocommerce' )
+		) ?? (string) get_option( Constants::OPTION_BASE_URL, '' );
+	}
+
+	/**
+	 * Sanitiser of the API address.
+	 *
+	 * An address that is not accepted (see `Transport\SecureAddress`) is refused
+	 * and the stored one is returned as it is. An empty submission stores
+	 * nothing, which reads as the default address.
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return string The cleaned address, or the stored one when the submitted
+	 *                address is refused.
+	 */
+	public function sanitize_api_base_url( $value ): string {
+		$address = $this->encrypted_address(
+			Constants::OPTION_API_BASE_URL,
+			$value,
+			esc_html__( 'The Factuarea API address has to start with https:// (http:// is accepted only for a local test shop). The address that was already stored has been kept.', 'factuarea-for-woocommerce' )
+		);
+
+		if ( null === $address ) {
+			return (string) get_option( Constants::OPTION_API_BASE_URL, '' );
+		}
+
+		if ( self::api_host( $address ) !== self::api_host( self::api_base_url() ) ) {
+			$this->api_host_changed = true;
+		}
+
+		return $address;
+	}
+
+	/**
+	 * A submitted address this plugin may send to, or null when it is refused,
+	 * saying so on the screen.
+	 *
+	 * @param string $option  Option the address belongs to.
+	 * @param mixed  $value   Submitted value.
+	 * @param string $refusal Notice of the refusal, already escaped.
+	 * @return string|null The cleaned address (empty for an empty submission), or null.
+	 */
+	private function encrypted_address( string $option, $value, string $refusal ): ?string {
+		$submitted = is_scalar( $value ) ? trim( (string) $value ) : '';
+
+		if ( '' === $submitted ) {
+			return '';
+		}
+
+		$address = $this->sanitize_base_url( $submitted );
+
+		if ( SecureAddress::accepts( $address ) ) {
+			return $address;
+		}
+
+		self::add_notice( $option, $refusal, 'error' );
+
+		return null;
+	}
+
+	/**
+	 * Sanitiser of the API key.
+	 *
+	 * An empty or absent submission keeps the stored key, unless the same save
+	 * moves the API address to another host. See the class docblock for why
+	 * both rules exist.
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return string The submitted key; when nothing was submitted, the stored
+	 *                one, or an empty string if the host changed.
 	 */
 	public function sanitize_api_key( $value ): string {
 		$submitted = is_scalar( $value ) ? trim( sanitize_text_field( (string) $value ) ) : '';
 
-		if ( '' === $submitted ) {
-			return (string) get_option( Constants::OPTION_API_KEY, '' );
+		if ( '' !== $submitted ) {
+			return $submitted;
 		}
 
-		return $submitted;
+		$stored = (string) get_option( Constants::OPTION_API_KEY, '' );
+
+		if ( '' === $stored || ! $this->api_host_changed ) {
+			return $stored;
+		}
+
+		self::add_notice(
+			Constants::OPTION_API_KEY,
+			esc_html__( 'The Factuarea API address now points at another host, so the stored API key has been removed. Paste the key that belongs to that host and save again.', 'factuarea-for-woocommerce' ),
+			'warning'
+		);
+
+		return '';
 	}
 
 	/**
@@ -1042,17 +1168,23 @@ final class SettingsPage {
 	/**
 	 * Sanitiser of the signing secret.
 	 *
-	 * It ignores whatever was submitted and returns the stored value, always.
-	 * The screen renders no input for the secret, so anything arriving under
-	 * this option name came from somewhere that has no business setting it; and
-	 * WordPress saves every registered option of a submitted page, so without
-	 * this the secret would be replaced by null on each save.
+	 * It ignores whatever was submitted and returns the stored value. The screen
+	 * renders no input for the secret, so anything arriving under this option
+	 * name came from somewhere that has no business setting it; and WordPress
+	 * saves every registered option of a submitted page, so without this the
+	 * secret would be replaced by null on each save.
 	 *
-	 * @param mixed $value Submitted value, ignored on purpose.
-	 * @return string The stored secret.
+	 * The one value it lets through is the secret the generation action is
+	 * writing at that moment, because WordPress runs this sanitiser on every
+	 * write of the option and not only on a submitted form.
+	 *
+	 * @param mixed $value Value being written.
+	 * @return string The freshly generated secret, or the stored one.
 	 */
 	public function sanitize_signing_secret( $value ): string {
-		unset( $value );
+		if ( '' !== $this->secret_being_written && $value === $this->secret_being_written ) {
+			return $this->secret_being_written;
+		}
 
 		return (string) get_option( Constants::OPTION_SIGNING_SECRET, '' );
 	}
@@ -1145,7 +1277,10 @@ final class SettingsPage {
 	public function rotate_signing_secret(): string {
 		$secret = self::generate_signing_secret();
 
+		$this->secret_being_written = $secret;
 		update_option( Constants::OPTION_SIGNING_SECRET, $secret );
+		$this->secret_being_written = '';
+
 		update_option( Constants::OPTION_SECRET_REVEALED, '0' );
 
 		return $secret;
@@ -1438,7 +1573,7 @@ final class SettingsPage {
 	public static function api_base_url(): string {
 		$stored = rtrim( trim( (string) get_option( Constants::OPTION_API_BASE_URL, '' ) ), '/' );
 
-		return '' === $stored ? Constants::DEFAULT_API_BASE_URL : $stored;
+		return '' === $stored ? Constants::DEFAULT_API_BASE_URL : SecureAddress::for_sending( $stored );
 	}
 
 	/**
@@ -1460,6 +1595,41 @@ final class SettingsPage {
 	 */
 	public static function company_id(): string {
 		return trim( (string) get_option( Constants::OPTION_COMPANY_ID, '' ) );
+	}
+
+	/**
+	 * Where an API address sends the key: its host, and its port when it is not
+	 * the usual one of the scheme. An empty address is the default one.
+	 *
+	 * @param string $address Address, possibly empty.
+	 * @return string Comparable form of the destination.
+	 */
+	private static function api_host( string $address ): string {
+		$parts  = (array) wp_parse_url( '' === $address ? Constants::DEFAULT_API_BASE_URL : $address );
+		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
+		$port   = (int) ( $parts['port'] ?? 0 );
+
+		if ( ( 'https' === $scheme && 443 === $port ) || ( 'http' === $scheme && 80 === $port ) ) {
+			$port = 0;
+		}
+
+		return strtolower( (string) ( $parts['host'] ?? '' ) ) . ':' . $port;
+	}
+
+	/**
+	 * Adds a notice to this screen. Guarded as WordPress guards its own,
+	 * because a sanitiser runs on every write of its option and the function
+	 * only exists in the administration.
+	 *
+	 * @param string $option  Option the notice is about.
+	 * @param string $message Message, already escaped.
+	 * @param string $type    Notice type.
+	 * @return void
+	 */
+	private static function add_notice( string $option, string $message, string $type ): void {
+		if ( function_exists( 'add_settings_error' ) ) {
+			add_settings_error( self::OPTION_GROUP, $option, $message, $type );
+		}
 	}
 
 	/**
@@ -1638,7 +1808,7 @@ final class SettingsPage {
 			<p>
 				<?php
 				echo esc_html__(
-					'Paste it into the WooCommerce connection of Factuarea that backs this store, under Integrations, and save. The secret belongs to the connection rather than to a single store, so every shop registered under that connection signs with the same value. Until the two match, every delivery is rejected as unsigned.',
+					'Paste it into the WooCommerce connection of Factuarea, under Integrations, with the address of this shop, and save. Every store has its own secret, so do not reuse the one of another shop. Until the two match, every delivery is rejected as unsigned.',
 					'factuarea-for-woocommerce'
 				);
 				?>

@@ -17,6 +17,7 @@ use Factuarea\WooCommerce\Exception\StoreOriginMismatchException;
 use Factuarea\WooCommerce\Transport\DeliveryHeaders;
 use Factuarea\WooCommerce\Transport\DeliverySigner;
 use Factuarea\WooCommerce\Transport\RejectionClassifier;
+use Factuarea\WooCommerce\Transport\SecureAddress;
 use Factuarea\WooCommerce\Transport\WordPressHttpClient;
 use Throwable;
 
@@ -296,7 +297,8 @@ final class OutboxDispatcher {
 			return 0;
 		}
 
-		$url = rtrim( $base_url, '/' ) . Constants::INGESTION_PATH;
+		// A plain http address stored before https was required is reached over https.
+		$url = rtrim( SecureAddress::for_sending( $base_url ), '/' ) . Constants::INGESTION_PATH;
 
 		/*
 		 * The origin of this installation, read ONCE for the whole run. It is

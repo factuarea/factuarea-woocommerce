@@ -151,6 +151,8 @@ use WP_REST_Response;
  *                               it on reads what to do.
  *   422  malformed           -> PERMANENT. Body. Nothing was applied.
  *   409  redelivery discarded -> PUBLISHED. Body. Nothing was written twice.
+ *   503  out of time         -> RETRYABLE. Body. The signature holds and its
+ *                               instant is too far from the clock of the shop.
  *   5xx  an exception escaped -> RETRYABLE. WordPress renders it.
  *
  * WHY A BATCH ANSWERS 200 AND NEVER THE 204 ITS SIBLINGS ANSWER. The accepted
@@ -327,8 +329,12 @@ final class CatalogPushEndpoint {
 	public function handle( WP_REST_Request $request ): WP_REST_Response {
 		$raw_body = (string) $request->get_body();
 
-		if ( ! $this->signature_holds( $raw_body, (string) $request->get_header( Constants::INBOUND_SIGNATURE_HEADER ) ) ) {
-			return $this->bare( InboundResponseStatus::UNAUTHORISED );
+		$refusal = $this->authentication_refusal( $request );
+
+		if ( null !== $refusal ) {
+			return InboundResponseStatus::carries_body( $refusal )
+				? $this->explained( $refusal, InboundDeliveryAuthenticator::OUT_OF_TIME_MESSAGE )
+				: $this->bare( $refusal );
 		}
 
 		if ( ! SettingsPage::receiver_enabled( Constants::OPTION_CATALOG_PUSH_RECEIVER_ENABLED ) ) {
@@ -793,21 +799,21 @@ final class CatalogPushEndpoint {
 	}
 
 	/**
-	 * Whether the presented signature is the one this shop's secret produces
-	 * over these exact bytes.
+	 * The status this delivery is refused with, or null when it authenticates.
 	 *
-	 * The material is the body as it ARRIVED. Verifying against a re-encoding of
-	 * the decoded document would compare a signature over one byte sequence with
-	 * a digest over a different one - key order, spacing, escaping and number
-	 * notation all survive the round trip only by luck - and every legitimate
-	 * caller would be rejected with an unexplained 401.
+	 * This route never had a sender, so it takes the timed signature and no other.
 	 *
-	 * @param string $raw_body  Bytes exactly as they arrived.
-	 * @param string $presented Value of the signature header, empty when absent.
-	 * @return bool True only when the signature corresponds.
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return int|null
 	 */
-	private function signature_holds( string $raw_body, string $presented ): bool {
-		return $this->verifier()->verify( $raw_body, $presented, $this->signing_secret() );
+	private function authentication_refusal( WP_REST_Request $request ): ?int {
+		return ( new InboundDeliveryAuthenticator( $this->verifier() ) )->refusal(
+			$request,
+			'/' . Constants::INBOUND_REST_NAMESPACE . Constants::INBOUND_CATALOG_PUSH_ROUTE,
+			$this->signing_secret(),
+			time(),
+			false
+		);
 	}
 
 	/**

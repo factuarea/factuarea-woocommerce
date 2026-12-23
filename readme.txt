@@ -4,7 +4,7 @@ Tags: woocommerce, invoicing, invoices, spain, verifactu
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 0.3.0
+Stable tag: 0.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 WC requires at least: 8.9
@@ -56,7 +56,7 @@ WooCommerce status of an order or moves money through the payment gateway.
 * Shows the buyer the tracking number, the carrier and the tracking link of their shipment in **My account**, when the shipment declares them.
 * Records a refund Factuarea has already issued on the order, with the reference of the corrective invoice that backs it, **without ordering any payment through the gateway and without restocking**, and without sending it back out again.
 * Applies the name, description, visibility, price and available stock Factuarea publishes for an article, matching it by an identity it has recorded or by its SKU, and answering per article which ones it applied and why it refused the rest.
-* Verifies every incoming delivery against this shop's own signing secret, over the exact bytes received, and keeps a durable record of the deliveries it has applied so that a redelivery is discarded rather than repeated.
+* Verifies every incoming delivery against this shop's own signing secret, over the exact bytes received and, when Factuarea sends them signed, over the instant, the address and the shop it is meant for, and keeps a durable record of the deliveries it has applied so that a redelivery is discarded rather than repeated.
 * Declares which shop a delivery came from, in an eighth header of its own that is added after those seven and only when a store identifier is configured, so that two shops registered under the same Factuarea connection are told apart.
 
 = What it does not do =
@@ -126,7 +126,7 @@ receiver on. Factuarea's terms and privacy policy: https://factuarea.com
 2. In Factuarea, register this shop as a store and copy its store identifier. Copy the identifier of the company this shop invoices for as well: it is a second UUID and a different one, and every read this plugin makes carries it in the address. Registering a store and issuing an API key are done from the Factuarea app, not from here.
 3. In WordPress, go to **WooCommerce > Factuarea**.
 4. Fill in the Factuarea address, the Factuarea API address (leave the default unless Factuarea told you otherwise), the API key, the store identifier and the company identifier, and save. Without the company identifier the plugin reports an incomplete configuration rather than guessing which company to read against.
-5. Press **Generate signing secret**. The secret is shown **once**. Copy it and paste it into the WooCommerce connection that backs this store in Factuarea, so both ends sign and verify with the same value (stores under the same connection share it).
+5. Press **Generate signing secret**. The secret is shown **once**. Copy it and paste it into the WooCommerce connection that backs this store in Factuarea, so both ends sign and verify with the same value. Every store has its own secret: do not reuse the one of another shop.
 6. Run the connection test. It reports which of the settings is wrong when one is, rather than a plain failure.
 7. Switch **Delivery** on.
 
@@ -251,6 +251,20 @@ what you pay for.
 
 == Changelog ==
 
+= 0.4.0 =
+* The Factuarea address and the Factuarea API address use https. http is accepted
+only for a destination on this same machine or for a shop WordPress declares as
+`local`. An address already stored with http is reached over https on the same
+host, and the settings screen shows that form.
+* Moving the API address to another host removes the stored API key, so paste the
+key that belongs to that host in the same save.
+* Incoming deliveries carry a signature that covers the instant, the address they
+are posted to and the shop, on top of the body. A delivery signed more than
+fifteen minutes away from the clock of the shop is asked for again.
+* The order status and refund addresses accept the earlier signature, over the body
+alone, until the shop has received the newer one, and for two days after that. The
+catalogue address takes the newer one only.
+
 = 0.3.0 =
 * Receives what Factuarea publishes back, on three addresses of the plugin's own
 under `/wp-json/factuarea/v1/`: the fulfilment status of an order and its tracking
@@ -296,6 +310,11 @@ with a connection test, stalled-outbox notice, and High-Performance Order Storag
 compatibility declared.
 
 == Upgrade Notice ==
+
+= 0.4.0 =
+The two Factuarea addresses use https. Check that the Store identifier matches this
+shop and that the clock of the server is right: incoming notices are checked against
+both.
 
 = 0.3.0 =
 Adds receivers for the order status, tracking, refunds and catalogue that Factuarea

@@ -123,9 +123,15 @@ final class InboundResponseStatus {
 	public const DUPLICATE_DISCARDED = 409;
 
 	/**
-	 * Too many requests. The only answer of this side the sender retries.
+	 * Too many requests. Retryable.
 	 */
 	public const RATE_LIMITED = 429;
+
+	/**
+	 * The delivery authenticates, and its instant is too far from the clock of
+	 * the shop. Retryable: the sender signs again when it comes back.
+	 */
+	public const OUT_OF_TIME = 503;
 
 	/**
 	 * The receiver exists and is switched off in this shop's settings.
@@ -169,6 +175,7 @@ final class InboundResponseStatus {
 		self::UNKNOWN             => self::CLASSIFICATION_PERMANENT,
 		self::MALFORMED           => self::CLASSIFICATION_PERMANENT,
 		self::RATE_LIMITED        => self::CLASSIFICATION_RETRYABLE,
+		self::OUT_OF_TIME         => self::CLASSIFICATION_RETRYABLE,
 	);
 
 	/**

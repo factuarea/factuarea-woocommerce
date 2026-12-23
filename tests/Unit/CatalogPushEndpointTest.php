@@ -22,7 +22,6 @@ use Factuarea\WooCommerce\Exception\InboundPayloadNotReadableException;
 use Factuarea\WooCommerce\Inbound\CatalogPushEndpoint;
 use Factuarea\WooCommerce\Inbound\InboundDeliveryLedger;
 use Factuarea\WooCommerce\Inbound\InboundDeliveryTable;
-use Factuarea\WooCommerce\Transport\DeliverySigner;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
 use Mockery\MockInterface;
@@ -87,6 +86,20 @@ final class CatalogPushEndpointTest extends TestCase {
 	 * @var string
 	 */
 	private const SECRET = 'a-signing-secret-of-this-shop';
+
+	/**
+	 * Store identifier the deliveries of this file are signed for.
+	 *
+	 * @var string
+	 */
+	private const STORE = 'store-of-this-shop';
+
+	/**
+	 * Instant the deliveries of this file are signed at.
+	 *
+	 * @var int
+	 */
+	private int $instant = 0;
 
 	/**
 	 * Directory of the published example bodies of this receiver.
@@ -219,6 +232,9 @@ final class CatalogPushEndpointTest extends TestCase {
 			Constants::OPTION_CATALOG_PUSH_RECEIVER_ENABLED => SettingsPage::RECEIVER_ENABLED,
 			Constants::OPTION_ORDER_STATUS_RECEIVER_ENABLED => SettingsPage::RECEIVER_ENABLED,
 		);
+		$this->instant = time();
+
+		Functions\when( 'update_option' )->justReturn( true );
 
 		$this->articles           = array();
 		$this->written            = array();
@@ -399,6 +415,31 @@ final class CatalogPushEndpointTest extends TestCase {
 			CatalogPushEndpoint::ENVELOPE_KEYS,
 			'The envelope enumerates its keys for the same reason the item does.'
 		);
+	}
+
+	/**
+	 * This route never had a sender: the body-only signature does not open it.
+	 *
+	 * @return void
+	 */
+	public function test_the_body_only_signature_does_not_open_this_route(): void {
+		$this->shop_of_the_published_batch();
+
+		$body    = $this->body( 'batch-of-five-with-two-unresolvable.json' );
+		$request = Mockery::mock( 'WP_REST_Request' );
+		$request->shouldReceive( 'get_body' )->andReturn( $body );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			static function ( string $name ) use ( $body ): ?string {
+				return Constants::INBOUND_SIGNATURE_HEADER === $name
+					? base64_encode( hash_hmac( 'sha256', $body, self::SECRET, true ) )
+					: null;
+			}
+		);
+
+		$response = ( new CatalogPushEndpoint( null, $this->ledger_that_is_never_touched() ) )->handle( $request );
+
+		self::assertSame( InboundResponseStatus::UNAUTHORISED, $response->get_status() );
+		self::assertSame( array(), array_filter( $this->saves ), 'No article of the shop was written.' );
 	}
 
 	/**
@@ -1090,7 +1131,17 @@ final class CatalogPushEndpointTest extends TestCase {
 		$request = Mockery::mock( 'WP_REST_Request' );
 
 		$request->shouldReceive( 'get_body' )->andReturn( $raw_body );
-		$request->shouldReceive( 'get_header' )->with( Constants::INBOUND_SIGNATURE_HEADER )->andReturn( $signature );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			function ( string $name ) use ( $signature ): ?string {
+				$headers = array(
+					Constants::INBOUND_TIMED_SIGNATURE_HEADER => $signature,
+					Constants::INBOUND_TIMESTAMP_HEADER       => (string) $this->instant,
+					Constants::INBOUND_STORE_HEADER           => self::STORE,
+				);
+
+				return $headers[ $name ] ?? null;
+			}
+		);
 
 		return $request;
 	}
@@ -1180,17 +1231,17 @@ final class CatalogPushEndpointTest extends TestCase {
 	}
 
 	/**
-	 * The signature of a body, computed with the plugin's own signer so that
-	 * these cases are anchored to the scheme rather than to a copy of it. The
-	 * scheme itself is anchored to the platform by
-	 * `InboundSignatureVerifierTest` against the frozen vector.
+	 * The timed signature of a body for this route, written out here and not
+	 * asked of the plugin. This route never had a sender, so it takes no other.
 	 *
 	 * @param string      $raw_body Bytes to sign.
 	 * @param string|null $secret   Secret to sign with; the shop's own by default.
 	 * @return string
 	 */
 	private function signature( string $raw_body, ?string $secret = null ): string {
-		return ( new DeliverySigner() )->sign( $raw_body, $secret ?? self::SECRET );
+		$material = implode( "\n", array( 'v2', (string) $this->instant, '/factuarea/v1/catalog-push', self::STORE, $raw_body ) );
+
+		return base64_encode( hash_hmac( 'sha256', $material, $secret ?? self::SECRET, true ) );
 	}
 
 	/**

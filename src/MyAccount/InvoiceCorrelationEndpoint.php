@@ -10,6 +10,8 @@ declare( strict_types = 1 );
 namespace Factuarea\WooCommerce\MyAccount;
 
 use Factuarea\WooCommerce\Contract\Constants;
+use Factuarea\WooCommerce\Inbound\InboundDeliveryAuthenticator;
+use Factuarea\WooCommerce\Inbound\InboundSignatureVerifier;
 use Factuarea\WooCommerce\Transport\DeliverySigner;
 use WC_Order;
 use WP_REST_Request;
@@ -83,8 +85,10 @@ use WP_REST_Response;
  *   401  the signature was absent, or did not match, or no secret is configured.
  *   404  the signature was good and no order carries that idempotency key.
  *   422  the signature was good and the body is not the expected pair.
+ *   503  the signature was good and its instant is too far from the clock of
+ *        this shop; the sender comes back with a new one.
  *
- * The three refusals carry NO body at all. In particular the 401 is the same
+ * The refusals carry NO body at all. In particular the 401 is the same
  * answer for "you sent no signature", "you sent a wrong signature" and "this
  * store has no signing secret configured": telling those apart is free
  * information for whoever is probing, and useless to a legitimate sender, which
@@ -100,21 +104,21 @@ use WP_REST_Response;
  * nothing at all; a sweep in its test reads this file to keep it that way.
  *
  * ---------------------------------------------------------------------------
- * THE SIGNATURE IS OVER THE RAW BODY, NOT OVER THE PARSED DOCUMENT
+ * THE SIGNATURE COVERS THE RAW BODY, NOT THE PARSED DOCUMENT
  * ---------------------------------------------------------------------------
- * The material is `WP_REST_Request::get_body()`: the bytes as they arrived.
- * Verifying against a re-encoding of the decoded document - `json_encode(
- * json_decode( $body ) )` - would compare a signature over one byte sequence
- * with a digest over a different one, because key order, spacing, escaping and
- * number notation all survive the round trip only by luck. Every legitimate
- * caller would be rejected, and the symptom would be an unexplained 401 rather
- * than an error.
+ * The signed material carries `WP_REST_Request::get_body()`: the bytes as they
+ * arrived. Verifying against a re-encoding of the decoded document -
+ * `json_encode( json_decode( $body ) )` - would compare a signature over one
+ * byte sequence with a digest over a different one, because key order, spacing,
+ * escaping and number notation all survive the round trip only by luck. Every
+ * legitimate caller would be rejected, and the symptom would be an unexplained
+ * 401 rather than an error.
  *
- * This is the same rule, in the opposite direction, that `Transport\
- * DeliverySigner` states for outgoing deliveries, and it uses that same class
- * to compute the expected value. One scheme, one implementation, both
- * directions: a second HMAC written here would be a second place to get the
- * fourth argument of `hash_hmac` wrong.
+ * On top of the body it covers the instant, this route and the store, and this
+ * route takes no other scheme: it never had a sender. The whole rule lives in
+ * `Inbound\InboundDeliveryAuthenticator`, and the value is computed by
+ * `Transport\DeliverySigner`: a second HMAC written here would be a second
+ * place to get the fourth argument of `hash_hmac` wrong.
  *
  * The comparison is `hash_equals`, which takes the same time whatever the two
  * strings are. A `===` returns on the first differing byte, and the timing of
@@ -148,7 +152,7 @@ final class InvoiceCorrelationEndpoint {
 	public const REST_METHOD = 'POST';
 
 	/**
-	 * Header carrying the signature of the incoming callback.
+	 * Header of the body-only signature of an incoming delivery.
 	 *
 	 * NAMED HERE, and named differently from the outgoing one on purpose. The
 	 * deliveries this plugin SENDS sign themselves into
@@ -159,13 +163,10 @@ final class InvoiceCorrelationEndpoint {
 	 * WooCommerce has something to do with it.
 	 *
 	 * The SCHEME is the same as the outgoing one - base64 of the HMAC-SHA256
-	 * digest of the raw body, keyed with the store signing secret - because a
-	 * sender that already implements the verification of our deliveries can
-	 * produce this one with the code it already has.
-	 *
-	 * No sender emits it today; see the declared limitation in the class block.
-	 * The name is fixed now so that whoever writes that sender has a value to
-	 * write against instead of a decision to make.
+	 * digest of the raw body, keyed with the store signing secret. THIS route
+	 * does not read it: it takes the timed signature of
+	 * `Constants::INBOUND_TIMED_SIGNATURE_HEADER`. The name is defined here
+	 * because the two order receivers reference it.
 	 */
 	public const SIGNATURE_HEADER = 'X-Factuarea-Signature';
 
@@ -275,8 +276,17 @@ final class InvoiceCorrelationEndpoint {
 	public function handle( WP_REST_Request $request ): WP_REST_Response {
 		$raw_body = (string) $request->get_body();
 
-		if ( ! $this->signature_holds( $raw_body, (string) $request->get_header( self::SIGNATURE_HEADER ) ) ) {
-			return $this->answer( self::STATUS_UNAUTHORISED );
+		// This route never had a sender, so it takes the timed signature and no other.
+		$refusal = ( new InboundDeliveryAuthenticator( new InboundSignatureVerifier( $this->signer() ) ) )->refusal(
+			$request,
+			'/' . self::REST_NAMESPACE . self::REST_ROUTE,
+			$this->signing_secret(),
+			time(),
+			false
+		);
+
+		if ( null !== $refusal ) {
+			return $this->answer( $refusal );
 		}
 
 		$pair = $this->read_pair( $raw_body );
@@ -294,34 +304,6 @@ final class InvoiceCorrelationEndpoint {
 		$this->associate( $order, $pair[ self::INVOICE_ID_FIELD ] );
 
 		return $this->answer( self::STATUS_ASSOCIATED );
-	}
-
-	/**
-	 * Whether the presented signature is the one this store's secret produces
-	 * over these exact bytes.
-	 *
-	 * The three ways of answering no are one branch on purpose: an absent
-	 * signature, a wrong signature and an unconfigured secret all leave through
-	 * the same return, so the caller of this method cannot tell them apart even
-	 * by accident.
-	 *
-	 * The unconfigured secret is checked first for a second, mechanical reason:
-	 * `DeliverySigner::sign()` refuses an empty secret by throwing, precisely so
-	 * that no outgoing delivery is ever signed with nothing. Reaching it with an
-	 * empty secret here would turn a misconfiguration into a 500.
-	 *
-	 * @param string $raw_body  Bytes exactly as they arrived.
-	 * @param string $presented Value of the signature header, empty when absent.
-	 * @return bool True only when the signature matches.
-	 */
-	private function signature_holds( string $raw_body, string $presented ): bool {
-		$secret = $this->signing_secret();
-
-		if ( '' === $secret || '' === $presented ) {
-			return false;
-		}
-
-		return hash_equals( $this->signer()->sign( $raw_body, $secret ), $presented );
 	}
 
 	/**

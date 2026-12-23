@@ -13,7 +13,6 @@ use Brain\Monkey;
 use Brain\Monkey\Functions;
 use Factuarea\WooCommerce\Contract\Constants;
 use Factuarea\WooCommerce\MyAccount\InvoiceCorrelationEndpoint;
-use Factuarea\WooCommerce\Transport\DeliverySigner;
 use Factuarea\WooCommerce\Contract\EventIdentity;
 use Mockery;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
@@ -85,6 +84,20 @@ final class InvoiceCorrelationEndpointTest extends TestCase {
 	 * @var string
 	 */
 	private const SECRET = 'a-signing-secret-of-this-store';
+
+	/**
+	 * Store identifier the deliveries of this file are signed for.
+	 *
+	 * @var string
+	 */
+	private const STORE = 'store-of-this-shop';
+
+	/**
+	 * Instant the deliveries of this file are signed at.
+	 *
+	 * @var int
+	 */
+	private int $instant = 0;
 
 	/**
 	 * The idempotency key a listener stored against the order.
@@ -160,6 +173,7 @@ final class InvoiceCorrelationEndpointTest extends TestCase {
 		);
 
 		$this->options            = array( Constants::OPTION_SIGNING_SECRET => self::SECRET );
+		$this->instant            = time();
 		$this->order_meta         = array();
 		$this->order_saves        = 0;
 		$this->order_query        = null;
@@ -184,6 +198,8 @@ final class InvoiceCorrelationEndpointTest extends TestCase {
 				return $this->options[ $name ] ?? $default_value;
 			}
 		);
+
+		Functions\when( 'update_option' )->justReturn( true );
 
 		Functions\when( 'wc_get_orders' )->alias(
 			function ( array $query ): array {
@@ -331,6 +347,30 @@ final class InvoiceCorrelationEndpointTest extends TestCase {
 		$response = $this->handle( $body, null );
 
 		$this->assertSame( 401, $response->get_status() );
+		$this->assertNothingWasAssociated();
+	}
+
+	/**
+	 * This route never had a sender: the body-only signature does not open it.
+	 *
+	 * @return void
+	 */
+	public function test_the_body_only_signature_does_not_open_this_route(): void {
+		$body = $this->body( $this->idempotency_key, self::INVOICE_ID );
+
+		$this->orders_found = array( $this->order() );
+
+		$request = Mockery::mock( 'WP_REST_Request' );
+		$request->shouldReceive( 'get_body' )->andReturn( $body );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			static function ( string $name ) use ( $body ): ?string {
+				return InvoiceCorrelationEndpoint::SIGNATURE_HEADER === $name
+					? base64_encode( hash_hmac( 'sha256', $body, self::SECRET, true ) )
+					: null;
+			}
+		);
+
+		$this->assertSame( 401, ( new InvoiceCorrelationEndpoint() )->handle( $request )->get_status() );
 		$this->assertNothingWasAssociated();
 	}
 
@@ -603,7 +643,17 @@ final class InvoiceCorrelationEndpointTest extends TestCase {
 		$request = Mockery::mock( 'WP_REST_Request' );
 
 		$request->shouldReceive( 'get_body' )->andReturn( $raw_body );
-		$request->shouldReceive( 'get_header' )->with( InvoiceCorrelationEndpoint::SIGNATURE_HEADER )->andReturn( $signature );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			function ( string $name ) use ( $signature ): ?string {
+				$headers = array(
+					Constants::INBOUND_TIMED_SIGNATURE_HEADER => $signature,
+					Constants::INBOUND_TIMESTAMP_HEADER       => (string) $this->instant,
+					Constants::INBOUND_STORE_HEADER           => self::STORE,
+				);
+
+				return $headers[ $name ] ?? null;
+			}
+		);
 
 		return ( new InvoiceCorrelationEndpoint() )->handle( $request );
 	}
@@ -625,15 +675,17 @@ final class InvoiceCorrelationEndpointTest extends TestCase {
 	}
 
 	/**
-	 * The signature of a body, computed with the plugin's own signer so that the
-	 * test is anchored to the scheme rather than to a copy of it.
+	 * The timed signature of a body for this route, written out here and not
+	 * asked of the plugin. This route never had a sender, so it takes no other.
 	 *
 	 * @param string      $raw_body Bytes to sign.
-	 * @param string|null $secret   Secret to sign with; the store's own by default.
+	 * @param string|null $secret   Secret to sign with; the shop's own by default.
 	 * @return string
 	 */
 	private function signature( string $raw_body, ?string $secret = null ): string {
-		return ( new DeliverySigner() )->sign( $raw_body, $secret ?? self::SECRET );
+		$material = implode( "\n", array( 'v2', (string) $this->instant, '/factuarea/v1/invoice-correlation', self::STORE, $raw_body ) );
+
+		return base64_encode( hash_hmac( 'sha256', $material, $secret ?? self::SECRET, true ) );
 	}
 
 	/**

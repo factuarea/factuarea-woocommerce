@@ -770,7 +770,7 @@ final class InboundContractTest extends TestCase {
 	}
 
 	/**
-	 * The seven statuses with their numbers, as the frozen contract tabulates
+	 * The eight statuses with their numbers, as the frozen contract tabulates
 	 * them.
 	 */
 	public function test_the_response_statuses_are_the_frozen_numbers(): void {
@@ -781,6 +781,7 @@ final class InboundContractTest extends TestCase {
 		$this->assertSame( 409, InboundResponseStatus::DUPLICATE_DISCARDED );
 		$this->assertSame( 422, InboundResponseStatus::MALFORMED );
 		$this->assertSame( 429, InboundResponseStatus::RATE_LIMITED );
+		$this->assertSame( 503, InboundResponseStatus::OUT_OF_TIME );
 	}
 
 	/**
@@ -812,6 +813,7 @@ final class InboundContractTest extends TestCase {
 		$this->assertSame( 'permanent', InboundResponseStatus::classification_of( 404 ) );
 		$this->assertSame( 'permanent', InboundResponseStatus::classification_of( 422 ) );
 		$this->assertSame( 'retryable', InboundResponseStatus::classification_of( 429 ) );
+		$this->assertSame( 'retryable', InboundResponseStatus::classification_of( 503 ) );
 	}
 
 	/**
@@ -824,7 +826,7 @@ final class InboundContractTest extends TestCase {
 	public function test_a_status_outside_the_frozen_table_has_no_classification(): void {
 		$this->assertNull( InboundResponseStatus::classification_of( 500 ) );
 		$this->assertNull( InboundResponseStatus::classification_of( 200 ) );
-		$this->assertCount( 7, InboundResponseStatus::all() );
+		$this->assertCount( 8, InboundResponseStatus::all() );
 	}
 
 	/**

@@ -290,6 +290,26 @@ final class OrderRefundEndpointTest extends TestCase {
 	}
 
 	/**
+	 * The timed signature covers the route of this receiver.
+	 *
+	 * @return void
+	 */
+	public function test_a_timed_delivery_for_this_route_records_the_refund(): void {
+		$body              = $this->body( 'partial-with-corrective-reference.json' );
+		$this->order_found = $this->order();
+
+		$ledger = $this->createMock( InboundDeliveryLedger::class );
+		$ledger->expects( self::once() )->method( 'claim' )->willReturn( true );
+
+		$response = ( new OrderRefundEndpoint( null, $ledger ) )->handle(
+			$this->timed_request( $body, '/factuarea/v1/order-refund', time() )
+		);
+
+		self::assertSame( InboundResponseStatus::ACCEPTED, $response->get_status() );
+		self::assertSame( 1, $this->refunds_created );
+	}
+
+	/**
 	 * A signed refund notice is applied and answered as accepted.
 	 *
 	 * @return void
@@ -713,6 +733,34 @@ final class OrderRefundEndpointTest extends TestCase {
 	}
 
 	/**
+	 * A delivery of a platform that signs the timed way.
+	 *
+	 * @param string $raw_body Bytes of the body.
+	 * @param string $route    REST route the signature covers.
+	 * @param int    $instant  Instant the signature covers.
+	 * @return MockInterface
+	 */
+	private function timed_request( string $raw_body, string $route, int $instant ): MockInterface {
+		Functions\when( 'update_option' )->justReturn( true );
+
+		$headers = array(
+			Constants::INBOUND_TIMED_SIGNATURE_HEADER => base64_encode( hash_hmac( 'sha256', "v2\n{$instant}\n{$route}\nstore-of-this-shop\n{$raw_body}", self::SECRET, true ) ),
+			Constants::INBOUND_TIMESTAMP_HEADER       => (string) $instant,
+			Constants::INBOUND_STORE_HEADER           => 'store-of-this-shop',
+		);
+
+		$request = Mockery::mock( 'WP_REST_Request' );
+		$request->shouldReceive( 'get_body' )->andReturn( $raw_body );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			static function ( string $name ) use ( $headers ): ?string {
+				return $headers[ $name ] ?? null;
+			}
+		);
+
+		return $request;
+	}
+
+	/**
 	 * A request double that answers the two getters the receiver reads.
 	 *
 	 * @param string      $raw_body  Bytes of the body.
@@ -723,7 +771,11 @@ final class OrderRefundEndpointTest extends TestCase {
 		$request = Mockery::mock( 'WP_REST_Request' );
 
 		$request->shouldReceive( 'get_body' )->andReturn( $raw_body );
-		$request->shouldReceive( 'get_header' )->with( Constants::INBOUND_SIGNATURE_HEADER )->andReturn( $signature );
+		$request->shouldReceive( 'get_header' )->andReturnUsing(
+			static function ( string $name ) use ( $signature ): ?string {
+				return Constants::INBOUND_SIGNATURE_HEADER === $name ? $signature : null;
+			}
+		);
 
 		return $request;
 	}
